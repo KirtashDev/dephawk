@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.17.1] — 2026-12-23
+
+`guard`, on an install as it really is. The report no longer opens with the
+package manager being a package manager
+([0019](docs/adr/0019-the-installers-own-work-set-apart.md)), and
+`guard --enforce npm ci` now installs with no policy written — the package
+manager is let do what an install consists of, in its own process and nowhere
+else ([0020](docs/adr/0020-what-the-installer-may-do.md)).
+
 ### Changed
 
 - **`guard` reports what your dependencies did, not what npm does to be npm.**
