@@ -87,6 +87,12 @@ fi
 if [ -n "$IN_SARIF" ]; then
   args+=(--sarif "$IN_SARIF")
 fi
+# `harden`: true, or the classes to keep. dephawk validates the list itself.
+case "${IN_HARDEN:-false}" in
+  false | '') ;;
+  true) args+=(--harden) ;;
+  *) args+=(--harden-keep "$IN_HARDEN") ;;
+esac
 
 # `command` is a command line, so it is split the way a shell splits one, quotes
 # included. It is the workflow author's own string naming the program they are

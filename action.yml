@@ -39,6 +39,17 @@ inputs:
       dephawk.config.{js,mjs,cjs} in the working directory.
     required: false
     default: ''
+  harden:
+    description: >
+      Also turn on the runtime's own permission system (Node 22.13+, Deno) for
+      what your policy grants to no package: child processes and workers,
+      native addons and WASI, the inspector. The runtime then refuses those in
+      native code, in observe mode too. `true`, or a comma-separated list of the
+      classes your own code needs kept (`spawn`, `native`, `inspector`). It
+      applies to the whole process, so use it with `subcommand: run` on your
+      program — a package manager has to spawn. See docs/hardening.md.
+    required: false
+    default: 'false'
   sarif:
     description: >
       Where to write SARIF 2.1.0, relative to `working-directory`. Empty to skip
@@ -111,6 +122,7 @@ runs:
         IN_SUMMARY: ${{ inputs.summary }}
         IN_VERSION: ${{ inputs.version }}
         IN_BIN: ${{ inputs.bin }}
+        IN_HARDEN: ${{ inputs.harden }}
       run: bash "$GITHUB_ACTION_PATH/action/run.sh"
 
     - name: Upload SARIF to code scanning

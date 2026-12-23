@@ -28,8 +28,8 @@ afterAll(() => {
   rmSync(harness, { recursive: true, force: true });
 });
 
-/** The `dephawk@<spec>` the action would install for a given action reference. */
-function resolveSpec(actionRef: string): string {
+/** Run the action's script against the fake `npx`, and return what it printed. */
+function runAction(actionRef: string, extra: NodeJS.ProcessEnv = {}): string {
   const result = spawnSync('bash', [runScript], {
     encoding: 'utf8',
     env: {
@@ -47,10 +47,17 @@ function resolveSpec(actionRef: string): string {
       IN_CONFIG: '',
       IN_SARIF: '',
       IN_SUMMARY: 'false',
+      ...extra,
     },
   });
-  const match = /dephawk@(\S+)/.exec(result.stdout);
-  return match?.[1] ?? `NO MATCH (stdout: ${result.stdout}${result.stderr})`;
+  return `${result.stdout}${result.stderr}`;
+}
+
+/** The `dephawk@<spec>` the action would install for a given action reference. */
+function resolveSpec(actionRef: string): string {
+  const output = runAction(actionRef);
+  const match = /dephawk@(\S+)/.exec(output);
+  return match?.[1] ?? `NO MATCH (${output})`;
 }
 
 describe.skipIf(!onPosix)('e2e: the action pins dephawk from its own reference', () => {
@@ -75,5 +82,26 @@ describe.skipIf(!onPosix)('e2e: the action pins dephawk from its own reference',
     expect(resolveSpec('main')).toBe('latest');
     expect(resolveSpec('0f1e2d3c4b5a')).toBe('latest');
     expect(resolveSpec('')).toBe('latest');
+  });
+});
+
+describe.skipIf(!onPosix)('e2e: the action passes `harden` through', () => {
+  const commandLine = (harden: string | undefined): string =>
+    /^\+ .*$/m.exec(
+      runAction('v1.2.3', harden === undefined ? {} : { IN_HARDEN: harden }),
+    )?.[0] ?? '';
+
+  it('adds nothing by default, or when the input is absent', () => {
+    expect(commandLine(undefined)).not.toContain('--harden');
+    expect(commandLine('false')).not.toContain('--harden');
+    expect(commandLine('')).not.toContain('--harden');
+  });
+
+  it('turns `true` into --harden', () => {
+    expect(commandLine('true')).toMatch(/ --harden( |$)/);
+  });
+
+  it('turns a list into the classes to keep', () => {
+    expect(commandLine('spawn,native')).toContain('--harden-keep spawn,native');
   });
 });

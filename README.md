@@ -277,6 +277,10 @@ When you want a gate, add the two inputs that make one:
     upload-sarif: true # annotations on the pull request
 ```
 
+For a program of your own (`subcommand: run`), `harden: true` also turns on the
+runtime's permission system for what your policy grants to no package — see
+[Hardening](docs/hardening.md).
+
 `upload-sarif` needs `permissions: { security-events: write }` on the job, which
 is why it is opt-in. Every input, including `mode: enforce`, a `config` path and
 a `working-directory`, is documented in [`action.yml`](action.yml); the reasoning
@@ -553,7 +557,10 @@ into every child it lets through, and the report notes when it had to
 — `node payload.js [dephawk re-attached: NODE_OPTIONS]`. The same holds for
 **worker threads**, which declined monitoring through `{ execArgv: [] }` or
 `{ env: {} }` until 0.4.3, and — for `{ eval: true }` workers, which ignore
-`--import` — through the `--require` form since 0.6.12. See
+`--import` — through the `--require` form since 0.6.12. On Bun, which ignores
+both for a worker, dephawk adds itself to the worker's own `preload`. On Deno
+there is no way into a worker or a `deno` child: see
+[Runtime support](#runtime-support). See
 [`docs/adr/0006`](docs/adr/0006-re-attaching-monitoring-to-children.md).
 
 **Deferred calls still count.** A dependency cannot shed responsibility by
@@ -579,8 +586,17 @@ permission system (Node 22.13+, Deno) for whatever your policy grants to no
 package — child processes and workers, native addons and WASI, the inspector —
 so the runtime itself refuses, in native code, whatever a dependency does to
 the JavaScript around it. It is per process, your own code included
-(`--harden-keep spawn` keeps what you need). What each layer stops, and what
-needs a container or sandbox around it, is in
+(`--harden-keep spawn` keeps what you need).
+
+| layer                             | decides          | enforced by                 | names the package |
+| --------------------------------- | ---------------- | --------------------------- | ----------------- |
+| dephawk policy (`--enforce`)      | per package      | JavaScript hooks in-process | yes               |
+| runtime permissions (`--harden`)  | per process      | the runtime, in native code | no                |
+| OS isolation (container, sandbox) | per process tree | the kernel                  | no                |
+
+Each lower layer is coarser and harder to get around. What each one stops, what
+it does not, and what to put around the process for the rest — no network
+during install, a read-only root, an egress proxy, seccomp — is in
 [`docs/hardening.md`](docs/hardening.md).
 
 **This is an honest threat model.** dephawk is a high-signal _tripwire and
@@ -596,7 +612,10 @@ policy layer_, not an unbreakable sandbox:
   location that evaluated code declared for itself. Losing a frame another way
   (native code, freezing the `Error` globals non-configurable) no longer buys
   trust — the call is held to the default bucket — but it can still cost you the
-  culprit's name.
+  culprit's name. Nor does being _awaited_: V8's async frames name whoever is
+  waiting on a promise, not who made the call, and are not read as callers — an
+  application that writes `await dep.load()` has not vouched for what `dep`
+  queues behind that promise.
 - Tampering with dephawk itself is anticipated too: events are written to the
   shared sink as they happen, so removing the exit handler cannot erase them,
   _calling_ it early cannot switch the monitor off, and an inherited
@@ -638,8 +657,9 @@ policy layer_, not an unbreakable sandbox:
   a heuristic, so treat absolute paths, hostnames and stack frames in
   `.dephawk/report.html`, the SARIF and the job summary as sensitive anyway.
 
-For a hardened boundary you'd combine it with OS-level isolation (containers,
-`node --permission`, seccomp). dephawk's job is to make the _common_ attacks loud
+For a hardened boundary you'd combine it with the runtime's own permissions
+(`--harden` turns on `node --permission` for you) and OS-level isolation
+(containers, seccomp) — [`docs/hardening.md`](docs/hardening.md). dephawk's job is to make the _common_ attacks loud
 and cheap to catch. That's what stops most real-world incidents. See
 [`docs/adr/0002`](docs/adr/0002-attribution-strategy.md) for the full analysis.
 
@@ -647,6 +667,10 @@ We went looking for these rather than waiting to be told: **[Three ways out of a
 runtime supply-chain monitor](docs/attacking-dephawk.md)** is the write-up of
 attacking dephawk with its own threat model in hand — a one-line attribution
 bypass, a writable audit log, and monitoring that could simply be declined.
+That habit is now a test suite: **[the red-team matrix](docs/red-team.md)** is
+53 ways around dephawk, each run inside a dependency under `--enforce` on Node,
+Bun and Deno in CI, with the gaps that remain declared rather than omitted
+(`npm run red-team`).
 
 ## Programmatic API
 
@@ -713,6 +737,10 @@ npx dephawk doctor bun      # or: deno
 - [x] `--record`/`--replay` of dependency behavior for CI diffs
 - [x] Data-aware egress (`data.egress`, `flows`) — which secret left, and where
       to, read from the bytes being sent
+- [x] A runtime ceiling under the policy (`dephawk run --harden`) — Node's and
+      Deno's own permission systems, derived from what policy grants to nobody
+- [x] A red-team suite in CI (`npm run red-team`) — every known way around,
+      per runtime, with declared gaps
 - [x] Policy bootstrap (`dephawk init`) — draft a policy from an observed run,
       so enforcing does not start with a wall of hand-written denials
 
