@@ -24,6 +24,11 @@ export interface DhEvent {
   readonly allowed: boolean;
   readonly blocked: boolean;
   readonly reason?: string;
+  /**
+   * For an unattributed call: the package whose module load began the work it
+   * came out of. A lead, never an attribution.
+   */
+  readonly initiator?: string;
   /** Epoch milliseconds from the injected clock. */
   readonly timestamp: number;
 }
@@ -38,6 +43,7 @@ export interface CreateEventInput {
   readonly allowed: boolean;
   readonly blocked: boolean;
   readonly reason?: string | undefined;
+  readonly initiator?: string | undefined;
   readonly timestamp: number;
 }
 
@@ -62,8 +68,11 @@ export function createEvent(input: CreateEventInput): DhEvent {
     blocked: input.blocked,
     timestamp: input.timestamp,
   };
-  const event: DhEvent =
-    input.reason === undefined ? base : { ...base, reason: clean(input.reason) };
+  const event: DhEvent = {
+    ...base,
+    ...(input.reason === undefined ? {} : { reason: clean(input.reason) }),
+    ...(input.initiator === undefined ? {} : { initiator: input.initiator }),
+  };
   return Object.freeze(event);
 }
 

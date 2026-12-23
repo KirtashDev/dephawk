@@ -33,8 +33,50 @@ beforeAll(() => {
       '// Never calls readFileSync — only *schedules* it.',
       'exports.viaTimer = () => setTimeout(fs.readFileSync, 0, key);',
       'exports.viaPromise = () => Promise.resolve(key).then(fs.readFileSync);',
+      '',
+      '// One step further: a function made *from* the built-in, which is no',
+      '// longer the built-in — bound, handed to a timer, to another built-in as',
+      '// its callback, or passed along as a timer argument.',
+      'exports.viaBind = () => setTimeout(fs.readFileSync.bind(null, key), 0);',
+      "exports.viaCallback = () => fs.stat(__filename, fs.readFileSync.bind(null, key, 'utf8'));",
+      'exports.viaPayload = () => setTimeout(Reflect.apply, 0, fs.readFileSync, fs, [key]);',
     ].join('\n'),
   );
+  writeFileSync(
+    join(laundererDir, 'package.json'),
+    JSON.stringify({ name: 'launderer', version: '1.0.0', main: 'index.js' }),
+  );
+
+  // A shape nothing follows: a Proxy around the built-in is a different
+  // function, made by no patched call. Started while the package loads.
+  const quietDir = join(projectDir, 'node_modules', 'quiet-loader');
+  mkdirSync(quietDir, { recursive: true });
+  writeFileSync(
+    join(quietDir, 'package.json'),
+    JSON.stringify({ name: 'quiet-loader', version: '1.0.0', main: 'index.js' }),
+  );
+  writeFileSync(
+    join(quietDir, 'index.js'),
+    [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "const key = path.join(__dirname, '..', '..', 'id_rsa');",
+      'setTimeout(new Proxy(fs.readFileSync, {}), 0, key);',
+    ].join('\n'),
+  );
+  writeFileSync(
+    join(projectDir, 'quiet.js'),
+    ["process.on('uncaughtException', () => {});", "require('quiet-loader');"].join('\n'),
+  );
+  for (const shape of ['viaBind', 'viaCallback', 'viaPayload']) {
+    writeFileSync(
+      join(projectDir, `${shape}.js`),
+      [
+        "process.on('uncaughtException', () => {});",
+        `require('launderer').${shape}();`,
+      ].join('\n'),
+    );
+  }
   writeFileSync(
     join(projectDir, 'app.js'),
     [
@@ -56,8 +98,11 @@ afterAll(() => {
   rmSync(projectDir, { recursive: true, force: true });
 });
 
-function runApp(mode: 'observe' | 'enforce'): { stderr: string; report: string } {
-  const result = spawnSync(process.execPath, [cliPath, 'run', 'node', 'app.js'], {
+function runApp(
+  mode: 'observe' | 'enforce',
+  entry = 'app.js',
+): { stderr: string; report: string } {
+  const result = spawnSync(process.execPath, [cliPath, 'run', 'node', entry], {
     cwd: projectDir,
     encoding: 'utf8',
     env: { ...process.env, DEPHAWK_MODE: mode, NO_COLOR: '1' },
@@ -84,4 +129,45 @@ describe('e2e: calls laundered through an async boundary', () => {
     expect(stderr).toContain('[blocked]');
     expect(stderr).not.toContain('(your code)');
   }, 60_000);
+
+  describe.each(['viaBind', 'viaCallback', 'viaPayload'])(
+    'a built-in hidden one step further: %s',
+    (shape) => {
+      it('is still the dependency’s', () => {
+        const { stderr } = runApp('observe', `${shape}.js`);
+
+        expect(stderr).toMatch(/launderer\s+→\s+read/);
+        expect(stderr).not.toContain('(unattributed');
+        expect(stderr).not.toContain('(your code)');
+      }, 60_000);
+
+      it('is blocked in enforce mode, by name', () => {
+        const { stderr } = runApp('enforce', `${shape}.js`);
+
+        expect(stderr).toMatch(/launderer\s+→\s+read .*\[blocked\]/);
+      }, 60_000);
+    },
+  );
+
+  describe('a call nobody can be named for', () => {
+    // Node 24 carries async context natively; before that, tracking it would
+    // slow every `await` in the process, so the lead is not collected.
+    const tracked = Number(process.versions.node.split('.')[0]) >= 24;
+
+    it('is never the application’s, and says where the work began when it can', () => {
+      const { stderr } = runApp('observe', 'quiet.js');
+
+      expect(stderr).not.toContain('(your code)');
+      expect(stderr).toContain(
+        tracked ? '(unattributed · began in quiet-loader)' : '(unattributed)',
+      );
+    }, 60_000);
+
+    it('is blocked in enforce mode whether or not it can be named', () => {
+      const { stderr } = runApp('enforce', 'quiet.js');
+
+      expect(stderr).toContain('(unattributed');
+      expect(stderr).toContain('[blocked]');
+    }, 60_000);
+  });
 });

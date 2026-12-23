@@ -71,6 +71,28 @@ native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
   - **`bun:ffi`** (and `Bun.FFI`): binding a library is `process.native`,
     reading memory at a raw address is `process.memory`. On Bun this was a way
     to call anything in libc with nothing in the report.
+- **A function made from a built-in remembers who made it.**
+  `setTimeout(fs.readFileSync, 0, path)` has been attributed since 0.3; one
+  `bind` was enough to lose the name again —
+  `setTimeout(fs.readFileSync.bind(null, path), 0)`, the same thing given to
+  `fs.stat` as its callback, or registered as an `exit` listener, ran with
+  nobody on the stack and was reported `(unattributed)`. Still recorded, still
+  blocked under `--enforce`, but in observe mode the report could not say which
+  package. Now a function bound from an intercepted built-in (or with one among
+  its bound arguments: `Reflect.apply.bind(null, fs.rmSync, …)`) carries the
+  stack of where it was bound, for whatever calls it later. So does a built-in
+  passed along as a timer's argument
+  (`setTimeout(Reflect.apply, 0, fs.readFileSync, …)`). The remembered stack
+  only ever fills a blank: a bound built-in the application calls is still the
+  application's. Cost: 24 ns per `bind`, nothing per call
+  ([`docs/adr/0012`](docs/adr/0012-functions-with-no-author.md)).
+- **`(unattributed · began in some-pkg)`** — for a call that still cannot be
+  named, on Node 24+ the report says which package's load the work began in,
+  and the event carries it as `initiator`. It is a lead, not an attribution:
+  the call is judged by the default policy, never by that package's, so it
+  cannot be used to borrow another package's permissions. Not collected on
+  Node 20 and 22, where tracking it would make every `await` in the process
+  two to three times slower.
 - **`dns-bypass`**, a named technique for a dependency that speaks to a resolver
   directly — DNS over HTTPS (a known resolver, or a `/dns-query` path), DNS over
   TLS, or plain DNS to port 53 on a socket of its own. Names looked up that way
@@ -162,6 +184,12 @@ frames (`ws`); Bun's and Deno's native sockets and standard output, where there
 is no native handle to hook and a destination can be forged; a secret handed
 to a child process or written to a file; anything native code sends. The older
 "read a secret, then reached the network" finding stays for those.
+
+Of attribution: a `Proxy` around a built-in, and a built-in handed unbound to
+an event emitter or to another built-in as its callback, are still reported
+`(unattributed)` when they run with nobody on the stack — recorded, refused
+under `--enforce`, but not named. The "began in" lead covers CommonJS packages
+on Node 24+ only.
 
 And of the `runtime` interceptor
 ([`docs/adr/0011`](docs/adr/0011-the-process-acting-on-itself.md)): an end it

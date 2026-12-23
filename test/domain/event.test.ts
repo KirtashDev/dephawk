@@ -89,3 +89,28 @@ describe('createEvent — repeated details', () => {
     expect(secret.detail).toBe('NPM_TOKEN=***');
   });
 });
+
+describe('createEvent — initiator', () => {
+  const base = {
+    capability: 'fs.read' as const,
+    package: null,
+    origin: 'unknown' as const,
+    detail: '/x',
+    stack: [],
+    sensitive: false,
+    allowed: false,
+    blocked: false,
+    timestamp: 1,
+  };
+
+  it('is kept when given', () => {
+    expect(createEvent({ ...base, initiator: 'quiet-loader' }).initiator).toBe(
+      'quiet-loader',
+    );
+  });
+
+  it('is absent, not undefined, when there is none', () => {
+    expect('initiator' in createEvent(base)).toBe(false);
+    expect('initiator' in createEvent({ ...base, initiator: undefined })).toBe(false);
+  });
+});

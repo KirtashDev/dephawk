@@ -563,7 +563,15 @@ held to your **default** policy rather than treated as your own code, and
 dephawk separately records where the call was scheduled so the report can still
 name the package that armed it. (Before 0.3 that pattern was allowed outright,
 even under `--enforce` — see
-[`docs/adr/0004`](docs/adr/0004-async-attribution-and-unknown-origin.md).)
+[`docs/adr/0004`](docs/adr/0004-async-attribution-and-unknown-origin.md).) The
+same goes one step further: a function _made from_ a built-in
+(`fs.readFileSync.bind(null, path)`, `Reflect.apply.bind(null, fs.rmSync, …)`)
+remembers where it was made, whatever ends up calling it — a timer, an event,
+another built-in's callback. And when nothing names anybody, on Node 24+ the
+report still says which package's load the work began in:
+`(unattributed · began in some-pkg)`. That is a lead, never a verdict — the
+call is judged by the default policy either way. See
+[`docs/adr/0012`](docs/adr/0012-functions-with-no-author.md).
 
 **This is an honest threat model.** dephawk is a high-signal _tripwire and
 policy layer_, not an unbreakable sandbox:
