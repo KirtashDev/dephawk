@@ -42,6 +42,16 @@ export interface SandboxRequest {
   readonly registries?: readonly string[];
   /** Linux, with hosts granted: the bridge to run in front of the command. */
   readonly inner?: readonly string[];
+  /**
+   * The home directory whose stores are hidden, when it is not the one in
+   * `env` — a detonation runs with a decoy `HOME` and hides the real one.
+   */
+  readonly home?: string;
+  /** The temporary directories left writable; the machine's own by default. */
+  readonly temp?: readonly string[];
+  /** More to hide whole, and what stays readable inside it. */
+  readonly hide?: readonly string[];
+  readonly reveal?: readonly string[];
 }
 
 export type Sandboxed =
@@ -131,13 +141,15 @@ export function sandboxPlanFor(
   request: SandboxRequest,
   platform: SandboxPlatform,
 ): SandboxPlan {
-  const home = canonical(request.env['HOME'] ?? homedir());
+  const home = canonical(request.home ?? request.env['HOME'] ?? homedir());
   return planSandbox({
     policy: request.policy,
     platform,
     home,
     cwd: canonical(request.cwd),
-    temp: unique([tmpdir(), '/tmp', '/var/tmp'].filter(existsSync).map(canonical)),
+    temp: unique(
+      (request.temp ?? [tmpdir(), '/tmp', '/var/tmp']).filter(existsSync).map(canonical),
+    ),
     ...(typeof process.getuid === 'function' ? { uid: process.getuid() } : {}),
     env: request.env,
     install: request.install,
@@ -148,6 +160,8 @@ export function sandboxPlanFor(
     ...(request.connect === undefined ? {} : { connect: request.connect }),
     ...(request.pins === undefined ? {} : { pins: request.pins }),
     ...(request.registries === undefined ? {} : { registries: request.registries }),
+    ...(request.hide === undefined ? {} : { hide: request.hide.map(canonical) }),
+    ...(request.reveal === undefined ? {} : { reveal: request.reveal.map(canonical) }),
   });
 }
 

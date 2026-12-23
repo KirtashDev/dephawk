@@ -253,6 +253,31 @@ shell, any recognised attack technique — with npm's own install noise filtered
 out. Observe by default; add `--enforce` to block, `--json` for a machine
 summary. Takes a registry name, a `name@version`, or a local path/tarball.
 
+### Detonate it instead — `dephawk feed` (experimental)
+
+`x` watches a package on your machine. `feed` runs it where there is nothing to
+take, and gives a verdict:
+
+```bash
+dephawk feed ./some-package            # a local directory or tarball
+dephawk feed some-pkg@1.2.3 --disposable
+dephawk feed --recent 200 --disposable --out feed.jsonl
+```
+
+The package is installed and imported inside the OS sandbox: your home
+directory is hidden whole, the environment is built from nothing, and `HOME` is
+a decoy with made-up credentials for a stealer to find. The network is closed
+at the kernel — the registry during the install, nothing during the import. A
+credential file read and then the network is `malicious`; so is a CI workflow
+written, a cloud metadata endpoint, a publish. With `--recent` or `--since` it
+reads the npm registry's change feed and detonates what was published in the
+last day; `--list` shows what that would be and runs nothing.
+
+`--disposable` is you saying the machine is thrown away afterwards — a CI
+runner, a container, a VM. It is required for anything from the registry:
+loopback stays open on macOS, and a process that detaches outlives the run.
+And `quiet` means nothing was seen, not that there is nothing.
+
 ## In CI
 
 Two lines, and every install in the repository is watched:

@@ -26,6 +26,7 @@ import {
 import { addedPackages, type LockedPackage } from './domain/lockfile.js';
 import { spawn } from 'node:child_process';
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -35,6 +36,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createRegistry } from './adapters/registry/npm-registry.js';
+import { detonate } from './composition/detonate.js';
+import { feedCommand } from './composition/feed.js';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -179,6 +183,7 @@ Usage:
   dephawk guard [options] <command> [args...]
   dephawk init  [--out <path>] [--force] <command> [args...]
   dephawk x     <package>[@version] [--enforce] [--json]
+  dephawk feed  <package>... | --recent <n> | --since <seq>   (experimental)
   dephawk doctor [node|bun|deno] [--json]
   dephawk mcp
 
@@ -194,6 +199,10 @@ Commands:
   x       Install a package in a throwaway sandbox, run it under dephawk, and
           report what it actually does — a one-shot audit of a single package
           (e.g. \`npx dephawk x some-suspicious-pkg\`).
+  feed    Detonate packages — install and import each inside the OS sandbox,
+          with decoy credentials and no way out — and say what each one did.
+          With --recent or --since it reads what the npm registry says was
+          just published. \`dephawk feed --help\` for the rest.
   doctor  Install every interceptor in this runtime (or the one you name) and
           say what was hooked, what the runtime does not have, and what failed.
           Exits 1 if any interceptor failed to install.
@@ -302,6 +311,9 @@ export async function run(argv: readonly string[]): Promise<number> {
   }
   if (subcommand === 'x') {
     return examineSubcommand(argv.slice(1));
+  }
+  if (subcommand === 'feed') {
+    return feedSubcommand(argv.slice(1));
   }
   if (subcommand === 'doctor') {
     return doctorSubcommand(argv.slice(1));
@@ -1276,6 +1288,22 @@ function toolVersion(): string {
   } catch {
     return '0.0.0';
   }
+}
+
+/** `dephawk feed` — see `composition/feed.ts`. */
+function feedSubcommand(args: readonly string[]): Promise<number> {
+  const tool = toolVersion();
+  const registerUrl = new URL('./register.js', import.meta.url).href;
+  const bridgePath = fileURLToPath(new URL('./egress-bridge.js', import.meta.url));
+  return feedCommand(args, {
+    detonate: (spec, options) =>
+      detonate(spec, { registerUrl, bridgePath, tool, ...options }),
+    registry: createRegistry({ userAgent: `dephawk/${tool}` }),
+    now: () => Date.now(),
+    out: (text) => process.stdout.write(text),
+    err: (text) => process.stderr.write(text),
+    append: (path, line) => appendFileSync(resolve(path), line),
+  });
 }
 
 /**

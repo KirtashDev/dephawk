@@ -94,6 +94,13 @@ export interface SandboxInputs {
   readonly registries?: readonly string[];
   /** Files to hold read-only: dephawk's own policy file and baseline. */
   readonly protect?: readonly string[];
+  /**
+   * More paths nothing in the tree may read — a detonation hides the whole
+   * home directory, not only the stores in it.
+   */
+  readonly hide?: readonly string[];
+  /** Paths inside those that stay readable: the runtime, dephawk itself. */
+  readonly reveal?: readonly string[];
 }
 
 /**
@@ -368,6 +375,15 @@ export function planSandbox(inputs: SandboxInputs): SandboxPlan {
         }
       }
     }
+  }
+
+  for (const path of (inputs.hide ?? []).map(trimSlash)) {
+    if (!hidden.includes(path)) {
+      hidden.push(path);
+    }
+  }
+  for (const path of (inputs.reveal ?? []).map(trimSlash)) {
+    revealed.add(path);
   }
 
   // --- network -------------------------------------------------------------

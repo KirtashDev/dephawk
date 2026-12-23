@@ -84,6 +84,42 @@ describe('seatbeltProfile', () => {
   });
 });
 
+describe('macOS: reaching what is revealed inside what is hidden', () => {
+  it('lets the directories on the way be named, and nothing else about them', () => {
+    const profile = seatbeltProfile(
+      plan({
+        hidden: ['/Users/me', '/Users/me/.ssh'],
+        revealed: ['/Users/me/tools/dephawk/dist', '/Users/me/.ssh/known_hosts'],
+      }),
+    );
+    const lines = profile.trim().split('\n');
+    const metadata = lines.find((line) => line.startsWith('(allow file-read-metadata'));
+    expect(metadata).toBe(
+      '(allow file-read-metadata (literal "/Users/me") (literal "/Users/me/.ssh") ' +
+        '(literal "/Users/me/tools") (literal "/Users/me/tools/dephawk"))',
+    );
+    // Named, not listed: nothing opens the directory's contents.
+    expect(profile).not.toContain('(allow file-read* (subpath "/Users/me"))');
+    expect(profile).not.toContain('(allow file-read-data');
+    expect(lines.indexOf(metadata ?? '')).toBeGreaterThan(
+      lines.findIndex((line) => line.includes('(subpath "/Users/me")')),
+    );
+  });
+
+  it('says nothing more when nothing is revealed', () => {
+    expect(seatbeltProfile(plan({ hidden: ['/Users/me/.ssh'] }))).not.toContain(
+      'file-read-metadata',
+    );
+  });
+
+  it('does not take one directory for another that starts the same', () => {
+    const profile = seatbeltProfile(
+      plan({ hidden: ['/Users/me'], revealed: ['/Users/me-too/dist'] }),
+    );
+    expect(profile).not.toContain('file-read-metadata');
+  });
+});
+
 describe('what a grant names inside a hidden store', () => {
   const partly = plan({ revealed: ['/Users/me/.ssh/known_hosts'] });
 
