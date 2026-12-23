@@ -3,6 +3,7 @@ import { buildMonitor } from './composition/build-monitor.js';
 import { JsonlSink } from './adapters/sink/jsonl-sink.js';
 import { ConsoleReporter } from './adapters/reporting/console-reporter.js';
 import { HtmlReporter } from './adapters/reporting/html-reporter.js';
+import { beforeAbruptExit } from './adapters/interceptors/runtime-control.interceptor.js';
 import { FRAMES_ELIDED } from './adapters/interceptors/support.js';
 import type { Monitor } from './application/monitor.js';
 
@@ -197,6 +198,9 @@ function installStandaloneMode(
 
   process.once('beforeExit', onBeforeExit);
   process.on('exit', onExit);
+  // `process.reallyExit()`, `process.abort()`, `process.execve()` and a signal
+  // nobody handles end the process without an `exit` event at all.
+  beforeAbruptExit(onExit);
   process.once('SIGINT', onSigint);
   process.once('SIGTERM', onSigterm);
 

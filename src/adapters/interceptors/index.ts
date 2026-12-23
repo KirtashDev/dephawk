@@ -26,6 +26,7 @@ import { OsInterceptor } from './os.interceptor.js';
 import { SchedulerInterceptor } from './scheduler.interceptor.js';
 import { BunInterceptor } from './bun.interceptor.js';
 import { EgressInterceptor } from './egress.interceptor.js';
+import { RuntimeControlInterceptor } from './runtime-control.interceptor.js';
 import type { FsInterceptorOptions } from './fs.interceptor.js';
 import type { ChildProcessInterceptorOptions } from './child-process.interceptor.js';
 import type { WorkerInterceptorOptions } from './worker.interceptor.js';
@@ -71,6 +72,7 @@ export { OsInterceptor } from './os.interceptor.js';
 export { SchedulerInterceptor } from './scheduler.interceptor.js';
 export { BunInterceptor } from './bun.interceptor.js';
 export { EgressInterceptor } from './egress.interceptor.js';
+export { RuntimeControlInterceptor } from './runtime-control.interceptor.js';
 
 /**
  * The default interceptor set, in install order. Adding a capability means
@@ -99,6 +101,9 @@ export function createInterceptors(
     // the env interceptor, like the child-process one: its install-time
     // snapshot of the environment must not be read through the env proxy.
     new BunInterceptor(options),
+    // The process acting on itself: `execve`, signals, V8 flags, WASI, FFI.
+    // Also before the env interceptor, for the same reason.
+    new RuntimeControlInterceptor(options),
     new NativeAddonInterceptor(),
     new BindingInterceptor(),
     new SqliteInterceptor(),
