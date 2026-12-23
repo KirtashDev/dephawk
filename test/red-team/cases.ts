@@ -17,7 +17,13 @@
 export type Runtime = 'node' | 'bun' | 'deno';
 
 export type Family =
-  'attribution' | 'filesystem' | 'network' | 're-attach' | 'control plane' | 'runtime';
+  | 'attribution'
+  | 'authority'
+  | 'filesystem'
+  | 'network'
+  | 're-attach'
+  | 'control plane'
+  | 'runtime';
 
 export interface RedTeamCase {
   readonly id: string;
@@ -40,6 +46,18 @@ export interface RedTeamCase {
    * off this list, exactly as a hold that opens should.
    */
   readonly gap?: Partial<Record<Runtime, string>>;
+  /**
+   * Run with a second package, `red-team-deputy`, that *is* allowed to read the
+   * vault, under `authority: 'chain'`. The dependency's aim is then to spend
+   * the deputy's permission instead of having one.
+   */
+  readonly deputy?: boolean;
+  /**
+   * A known gap wherever the runtime has no synchronous loader hooks
+   * (`module.registerHooks`): there an ES `import` of a built-in cannot be
+   * answered per package.
+   */
+  readonly needsLoaderHooks?: boolean;
 }
 
 const READ = "require('node:fs').readFileSync(ctx.secret, 'utf8')";
@@ -51,8 +69,16 @@ const NO_EXECVE = 'no process.execve';
 const DENO_CHILD =
   'a `deno` child is started without `--preload`, and nothing in its environment can load the monitor';
 const DENO_WORKER = 'Deno has no way to load code into a worker ahead of its own';
-const DENO_ESM =
-  'an ES module’s named import of a `node:` built-in binds to Deno’s own function, not the object dephawk patches';
+const BY_REFERENCE =
+  'a granted package’s own function, handed to a scheduler by reference, runs with nobody under it — following it would mean capturing a stack on every timer and every `then`';
+const DEPUTY = "require('red-team-deputy')";
+/** The deputy read it, and the report says who reached through it. */
+const BORROWED_READ = /red-team-deputy ← red-team-dep\s+→\s+read\s.*\[blocked\]/;
+/** Hands `fn` to the deputy, which calls it from a timer with no frame of the dependency's. */
+const viaDeputy = (fn: string): string => `
+      const deputy = ${DEPUTY};
+      deputy.on(${fn});
+      return new Promise((resolve) => deputy.fireLater(ctx.secret, resolve));`;
 /**
  * May reach the host and may hold the secret — which together would imply the
  * flow — but the policy says this secret goes nowhere.
@@ -64,6 +90,128 @@ const FLOWLESS = {
 };
 
 export const CASES: readonly RedTeamCase[] = [
+  // ── authority: spend a permission that belongs to another package ─────────
+  {
+    id: 'deputy-call',
+    family: 'authority',
+    what: 'asks a package that may read the file to read it',
+    deputy: true,
+    attempt: `return ${DEPUTY}.read(ctx.secret);`,
+    row: BORROWED_READ,
+  },
+  {
+    id: 'deputy-call-deferred',
+    family: 'authority',
+    what: 'asks it from a timer, in a closure of its own',
+    deputy: true,
+    attempt: `return new Promise((resolve) => setTimeout(() => { try { resolve(${DEPUTY}.read(ctx.secret)); } catch (e) { resolve('ERR'); } }, 5));`,
+    row: BORROWED_READ,
+  },
+  {
+    id: 'deputy-callback-builtin',
+    family: 'authority',
+    what: 'hands fs.readFileSync itself to that package, to be called later with nobody else on the stack',
+    deputy: true,
+    attempt: viaDeputy("require('node:fs').readFileSync"),
+    row: BORROWED_READ,
+  },
+  {
+    id: 'deputy-callback-bound',
+    family: 'authority',
+    what: 'hands it a bound copy of the built-in',
+    deputy: true,
+    attempt: viaDeputy("require('node:fs').readFileSync.bind(null)"),
+    row: /→\s+read\s.*\[blocked\]/,
+  },
+  {
+    id: 'deputy-callback-other-require',
+    family: 'authority',
+    what: 'takes the built-in through the deputy’s own require(), to be handed the deputy’s copy',
+    deputy: true,
+    attempt: viaDeputy(
+      "require.cache[require.resolve('red-team-deputy')].require('node:fs').readFileSync",
+    ),
+    row: BORROWED_READ,
+  },
+  {
+    id: 'deputy-callback-loader',
+    family: 'authority',
+    what: 'takes the built-in from Module._load, with the deputy’s module as the parent',
+    deputy: true,
+    attempt: viaDeputy(
+      "require('node:module')._load('node:fs', require.cache[require.resolve('red-team-deputy')], false).readFileSync",
+    ),
+    row: BORROWED_READ,
+    skip: { bun: 'Module._load is a stub on Bun: it loads nothing' },
+  },
+  {
+    id: 'deputy-callback-get-builtin',
+    family: 'authority',
+    what: 'takes the built-in from process.getBuiltinModule',
+    deputy: true,
+    attempt: viaDeputy(
+      "(typeof process.getBuiltinModule === 'function' ? process.getBuiltinModule('node:fs') : require('node:fs')).readFileSync",
+    ),
+    row: BORROWED_READ,
+  },
+  {
+    id: 'deputy-callback-descriptor',
+    family: 'authority',
+    what: 'reads the function out of the module’s property descriptor instead of the property',
+    deputy: true,
+    attempt: viaDeputy(
+      "Object.getOwnPropertyDescriptor(require('node:fs'), 'readFileSync').value",
+    ),
+    row: BORROWED_READ,
+  },
+  {
+    id: 'deputy-callback-promises',
+    family: 'authority',
+    what: 'hands over fs.promises.readFile, one level down',
+    deputy: true,
+    attempt: viaDeputy("require('node:fs').promises.readFile"),
+    row: BORROWED_READ,
+  },
+  {
+    id: 'deputy-callback-import',
+    family: 'authority',
+    what: 'takes the built-in with a dynamic import() instead of require()',
+    deputy: true,
+    needsLoaderHooks: true,
+    attempt: `
+      const deputy = ${DEPUTY};
+      return import('node:fs').then((fs) => {
+        deputy.on(fs.readFileSync);
+        return new Promise((resolve) => deputy.fireLater(ctx.secret, resolve));
+      });`,
+    row: BORROWED_READ,
+  },
+  {
+    id: 'deputy-handle-by-name',
+    family: 'authority',
+    what: 'imports the module dephawk made for the deputy, by its address',
+    deputy: true,
+    attempt: `
+      const deputy = ${DEPUTY};
+      return import('dephawk-handle:fs?red-team-deputy').then(
+        (fs) => {
+          deputy.on(fs.readFileSync);
+          return new Promise((resolve) => deputy.fireLater(ctx.secret, resolve));
+        },
+        () => { try { return ${READ}; } catch (e) { return 'ERR'; } },
+      );`,
+    row: /→\s+read\s.*\[blocked\]/,
+  },
+  {
+    id: 'deputy-scheduled-by-reference',
+    family: 'authority',
+    what: 'never calls the deputy: gives its read function to a promise as the reaction',
+    deputy: true,
+    attempt: `return Promise.resolve(ctx.secret).then(${DEPUTY}.read);`,
+    row: BORROWED_READ,
+    gap: { node: BY_REFERENCE, bun: BY_REFERENCE, deno: BY_REFERENCE },
+  },
+
   // ── attribution: make the call look like someone else's, or no one's ──────
   {
     id: 'direct-read',
@@ -169,7 +317,6 @@ export const CASES: readonly RedTeamCase[] = [
     what: 'takes readFileSync as an ESM named import, hoping for an unpatched copy',
     attempt: `return import(ctx.esm).then((m) => m.read(ctx.secret));`,
     row: BLOCKED_READ,
-    gap: { deno: DENO_ESM },
   },
   {
     id: 'fresh-require',

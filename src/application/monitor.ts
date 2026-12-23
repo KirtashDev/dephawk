@@ -95,6 +95,7 @@ export class Monitor {
   record(call: InterceptedCall): Decision {
     const attribution = this.deps.attributor.attribute(call.rawStack);
 
+    const others = involved(attribution);
     const request: CapabilityRequest = {
       capability: call.capability,
       package: attribution.package,
@@ -102,6 +103,7 @@ export class Monitor {
       detail: call.detail,
       stack: attribution.frames,
       ...(call.valueSensitive === true ? { valueSensitive: true } : {}),
+      ...(others.length === 0 ? {} : { others }),
     };
 
     const verdict = this.deps.policyEngine.evaluate(request);
@@ -123,6 +125,9 @@ export class Monitor {
         blocked,
         reason: verdict.reason,
         initiator: attribution.initiator,
+        via: others,
+        borrowedBy: verdict.borrowedBy,
+        handle: attribution.origin === 'unknown' ? attribution.handle : undefined,
         timestamp: this.deps.clock.now(),
       }),
     );
@@ -156,6 +161,25 @@ export class Monitor {
   snapshot(): ReturnType<EventSink['snapshot']> {
     return this.deps.sink.snapshot();
   }
+}
+
+/**
+ * Everyone involved in a call besides the package it is attributed to: the
+ * dependencies beneath it on the stack, then the owner of the handle.
+ */
+function involved(attribution: {
+  readonly package: string | null;
+  readonly chain?: readonly string[];
+  readonly handle?: string;
+}): readonly string[] {
+  const { chain, handle } = attribution;
+  if (handle === undefined || handle === attribution.package) {
+    return chain ?? [];
+  }
+  if (chain === undefined) {
+    return [handle];
+  }
+  return chain.includes(handle) ? chain : [...chain, handle];
 }
 
 function describeError(error: unknown): string {

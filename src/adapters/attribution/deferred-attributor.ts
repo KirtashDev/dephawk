@@ -82,6 +82,8 @@ export class DeferredAttributor implements Attributor {
         package: deferred.package,
         origin: deferred.origin,
         frames: [...direct.frames, SCHEDULED_FROM, ...deferred.frames],
+        // Whoever stood under the scheduling site stands under this call too.
+        ...(deferred.chain === undefined ? {} : { chain: deferred.chain }),
       };
     }
     if (direct.origin === 'unknown') {

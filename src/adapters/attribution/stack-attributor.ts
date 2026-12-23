@@ -112,11 +112,44 @@ export class StackAttributor implements Attributor {
     return attribution;
   }
 
+  /**
+   * Who is *making* the call: the nearest frame that is anybody's. Not who
+   * answers for it — {@link attribute} decides that, and blames a dependency
+   * anywhere on the stack. This is for the one question where the nearest
+   * frame is the answer: which module just asked for a built-in.
+   *
+   * A package name, `null` for the user's own code, or `undefined` when no
+   * frame names anyone (or the nearest is code made at runtime).
+   */
+  nearest(rawStack: string): string | null | undefined {
+    for (const line of rawStack.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('at ')) {
+        continue;
+      }
+      const kind = this.classify(trimmed.replace(/\\/g, '/'));
+      if (kind.kind === 'dependency') {
+        return kind.package;
+      }
+      if (kind.kind === 'application') {
+        return null;
+      }
+      if (kind.kind === 'eval') {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
   private parse(rawStack: string): Attribution {
     const frames: string[] = [];
     let attributed: string | null = null;
     let sawApplication = false;
     let sawEval = false;
+    // Every other dependency on the stack. Like the attribution itself, this
+    // does not stop at the user's own code: a dependency that calls a function
+    // of yours is still what set the call in motion.
+    const chain: string[] = [];
 
     for (const line of rawStack.split('\n')) {
       const trimmed = line.trim();
@@ -136,6 +169,9 @@ export class StackAttributor implements Attributor {
       }
       if (kind.kind === 'dependency') {
         attributed ??= kind.package;
+        if (kind.package !== attributed && !chain.includes(kind.package)) {
+          chain.push(kind.package);
+        }
       } else if (kind.kind === 'application') {
         sawApplication = true;
       } else if (kind.kind === 'eval') {
@@ -154,7 +190,12 @@ export class StackAttributor implements Attributor {
           : sawApplication
             ? 'application'
             : 'unknown';
-    return { package: attributed, origin, frames: Object.freeze(frames) };
+    return {
+      package: attributed,
+      origin,
+      frames: Object.freeze(frames),
+      ...(chain.length === 0 ? {} : { chain: Object.freeze(chain) }),
+    };
   }
 
   private classify(frame: string): FrameKind {

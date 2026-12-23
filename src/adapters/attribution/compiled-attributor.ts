@@ -36,7 +36,7 @@ export class CompiledAttributor implements Attributor {
 }
 
 /** Drop every frame sitting at a filename `vm` was handed. */
-function withoutDisguisedFrames(rawStack: string): string {
+export function withoutDisguisedFrames(rawStack: string): string {
   const lines = rawStack.split('\n');
   const kept = lines.filter((line) => {
     const trimmed = line.trim();

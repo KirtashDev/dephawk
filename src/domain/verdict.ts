@@ -21,4 +21,11 @@ export interface Verdict {
    * mode exists precisely to let them through.
    */
   readonly mandatory?: boolean;
+  /**
+   * The dependencies involved in the call that would themselves have been
+   * refused, and reached the capability through the package that was asked.
+   * Set whether or not that refused the call — see
+   * {@link import('./policy.js').Authority}.
+   */
+  readonly borrowedBy?: readonly string[];
 }

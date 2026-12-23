@@ -10,6 +10,7 @@ import type {
 } from '../application/ports.js';
 import { StackAttributor } from '../adapters/attribution/stack-attributor.js';
 import { DeferredAttributor } from '../adapters/attribution/deferred-attributor.js';
+import { HandleAttributor } from '../adapters/attribution/handle-attributor.js';
 import { CompiledAttributor } from '../adapters/attribution/compiled-attributor.js';
 import { InMemorySink } from '../adapters/sink/in-memory-sink.js';
 import { SystemClock } from '../adapters/clock/system-clock.js';
@@ -60,7 +61,9 @@ export function buildMonitor(options: BuildMonitorOptions): Monitor {
     // `DeferredAttributor` fills in a culprit when nothing names one at all.
     attributor:
       options.attributor ??
-      new DeferredAttributor(new CompiledAttributor(new StackAttributor())),
+      new HandleAttributor(
+        new DeferredAttributor(new CompiledAttributor(new StackAttributor())),
+      ),
     mode: policy.mode,
     interceptors:
       options.interceptors ??

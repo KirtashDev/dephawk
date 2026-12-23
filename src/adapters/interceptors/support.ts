@@ -23,6 +23,9 @@ const getBuiltinModule = (
 ).getBuiltinModule;
 const nodeRequire = getBuiltinModule!('node:module').createRequire(import.meta.url);
 
+/** Loads dephawk makes for itself, which must come back as the real module. */
+let ownLoads = 0;
+
 /**
  * Load a built-in module through `require`, not `import`, and this is
  * load-bearing rather than a style choice.
@@ -43,7 +46,13 @@ const nodeRequire = getBuiltinModule!('node:module').createRequire(import.meta.u
  * facade built, snapshotting the functions dephawk has already replaced.
  */
 export function loadBuiltin<T = unknown>(id: string): T {
-  const loaded = nodeRequire(id) as T;
+  ownLoads += 1;
+  let loaded: T;
+  try {
+    loaded = nodeRequire(id) as T;
+  } finally {
+    ownLoads -= 1;
+  }
   if ((typeof loaded === 'object' && loaded !== null) || typeof loaded === 'function') {
     builtinNames.set(loaded as object, id);
   }
@@ -279,7 +288,10 @@ function formatFrame(frame: NodeJS.CallSite): string {
  * The saved *descriptor* (not just the value) is restored in `finally`, so the
  * dependency's own error handling is untouched afterwards.
  */
-function hardenedCapture(boundary: (...args: never[]) => unknown): string {
+function hardenedCapture(
+  boundary: (...args: never[]) => unknown,
+  limit?: number,
+): string {
   if (FRAMES_ELIDED) {
     // The engine may have dropped the very frame that matters. Same rule as a
     // formatter we cannot install: an empty stack attributes to `unknown` —
@@ -321,7 +333,13 @@ function hardenedCapture(boundary: (...args: never[]) => unknown): string {
   } catch {
     installed = false; // non-configurable / frozen — documented residual
   }
-  if (typeof savedLimit !== 'number' || savedLimit < STACK_CAPTURE_LIMIT) {
+  if (limit !== undefined) {
+    try {
+      errorGlobal.stackTraceLimit = limit;
+    } catch {
+      /* frozen — best effort */
+    }
+  } else if (typeof savedLimit !== 'number' || savedLimit < STACK_CAPTURE_LIMIT) {
     try {
       errorGlobal.stackTraceLimit = STACK_CAPTURE_LIMIT;
     } catch {
@@ -368,6 +386,15 @@ function hardenedCapture(boundary: (...args: never[]) => unknown): string {
       /* frozen */
     }
   }
+}
+
+/**
+ * The nearest `frames` frames only — for a question the top of the stack
+ * answers, asked often enough that a full capture would be felt.
+ */
+export function captureNearStack(frames: number): string {
+  const stack = hardenedCapture(captureNearStack, frames); // bound first: see captureStack
+  return stack;
 }
 
 export function captureStack(): string {
@@ -445,9 +472,42 @@ export type AnyFn = (...args: any[]) => any;
  */
 const wrappers = new WeakSet<AnyFn>();
 
+/**
+ * What each per-package handle stands in front of — see `handles.ts`. Kept
+ * here so that a handle on an intercepted built-in is still recognised as one.
+ */
+const behindHandles = new WeakMap<object, object>();
+
+/** Record that `handle` is one package's copy of `real`. */
+export function noteHandle(handle: object, real: object): void {
+  behindHandles.set(handle, real);
+}
+
+/** The value a handle stands in front of, or the value itself. */
+export function behindHandle<T>(value: T): T {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return value;
+  }
+  return (behindHandles.get(value) as T | undefined) ?? value;
+}
+
+/** Whether `value` is a handle some package was given. */
+export function isHandle(value: unknown): boolean {
+  return (
+    (typeof value === 'object' || typeof value === 'function') &&
+    value !== null &&
+    behindHandles.has(value)
+  );
+}
+
 /** Whether `value` is a dephawk wrapper around a Node built-in. */
 export function isWrapper(value: unknown): value is AnyFn {
-  return typeof value === 'function' && wrappers.has(value as AnyFn);
+  return typeof value === 'function' && wrappers.has(behindHandle(value as AnyFn));
+}
+
+/** Whether dephawk is, right now, loading a built-in for its own use. */
+export function loadingForSelf(): boolean {
+  return ownLoads > 0;
 }
 
 /** Own properties that belong to the wrapper itself and must not be copied. */

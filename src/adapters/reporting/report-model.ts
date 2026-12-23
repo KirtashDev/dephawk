@@ -21,6 +21,10 @@ export interface Row {
   readonly origin: Origin;
   /** For an unattributed row: the package whose load began the work. */
   readonly initiator: string | undefined;
+  /** Dependencies that had no right to this and reached it through the package. */
+  readonly borrowedBy: readonly string[] | undefined;
+  /** For an unattributed row: the package the called function was handed to. */
+  readonly handle: string | undefined;
   readonly capability: DhEvent['capability'];
   readonly detail: string;
   readonly blocked: boolean;
@@ -40,17 +44,30 @@ export interface Row {
  * held to the default policy.
  */
 export function displayPackage(
-  row: Pick<Row, 'package' | 'origin'> & { readonly initiator?: string | undefined },
+  row: Pick<Row, 'package' | 'origin'> & {
+    readonly initiator?: string | undefined;
+    readonly borrowedBy?: readonly string[] | undefined;
+    readonly handle?: string | undefined;
+  },
 ): string {
+  // The package that was asked, then whoever reached through it: `execa ← left-pad`.
+  const reached =
+    row.borrowedBy === undefined || row.borrowedBy.length === 0
+      ? ''
+      : ` ← ${row.borrowedBy.join(', ')}`;
   if (row.package !== null) {
-    return row.package;
+    return `${row.package}${reached}`;
   }
   if (row.origin === 'application') {
     return '(your code)';
   }
-  // Still nobody's — but the work began while this package was loading.
+  // Still nobody's — but the function called was handed to this package, or
+  // the work began while this one was loading. The first is the better lead.
+  if (row.handle !== undefined && row.handle !== '(unattributed)') {
+    return `(unattributed · handed to ${row.handle})`;
+  }
   return row.initiator === undefined
-    ? '(unattributed)'
+    ? `(unattributed)${reached}`
     : `(unattributed · began in ${row.initiator})`;
 }
 
@@ -61,7 +78,7 @@ export function aggregate(events: readonly DhEvent[]): Row[] {
   const byKey = new Map<string, Row>();
   for (const event of events) {
     const severity = severityOf(event);
-    const key = `${severity}|${event.package ?? ''}|${event.initiator ?? ''}|${event.origin}|${event.capability}|${event.detail}|${event.blocked}`;
+    const key = `${severity}|${event.package ?? ''}|${event.initiator ?? ''}|${event.handle ?? ''}|${(event.borrowedBy ?? []).join(',')}|${event.origin}|${event.capability}|${event.detail}|${event.blocked}`;
     const existing = byKey.get(key);
     if (existing) {
       existing.count += 1;
@@ -71,6 +88,8 @@ export function aggregate(events: readonly DhEvent[]): Row[] {
         package: event.package,
         origin: event.origin,
         initiator: event.initiator,
+        borrowedBy: event.borrowedBy,
+        handle: event.handle,
         capability: event.capability,
         detail: event.detail,
         blocked: event.blocked,

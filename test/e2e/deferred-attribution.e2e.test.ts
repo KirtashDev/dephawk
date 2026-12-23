@@ -150,17 +150,14 @@ describe('e2e: calls laundered through an async boundary', () => {
   );
 
   describe('a call nobody can be named for', () => {
-    // Node 24 carries async context natively; before that, tracking it would
-    // slow every `await` in the process, so the lead is not collected.
-    const tracked = Number(process.versions.node.split('.')[0]) >= 24;
-
-    it('is never the application’s, and says where the work began when it can', () => {
+    it('is never the application’s, and says whose copy of the built-in was called', () => {
       const { stderr } = runApp('observe', 'quiet.js');
 
+      // The call has no stack to speak of — but the function called is the copy
+      // of `fs` that was handed to this package when it asked for one, which is
+      // a better lead than where the work began, and needs no async tracking.
       expect(stderr).not.toContain('(your code)');
-      expect(stderr).toContain(
-        tracked ? '(unattributed · began in quiet-loader)' : '(unattributed)',
-      );
+      expect(stderr).toContain('(unattributed · handed to quiet-loader)');
     }, 60_000);
 
     it('is blocked in enforce mode whether or not it can be named', () => {

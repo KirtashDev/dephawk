@@ -25,4 +25,11 @@ export interface CapabilityRequest {
    * the value ever leaving the interceptor.
    */
   readonly valueSensitive?: boolean;
+  /**
+   * The other dependencies involved in the call, besides {@link package}: the
+   * rest of those on the stack, and the package whose import produced the
+   * function being called. See
+   * {@link import('./policy.js').Authority}.
+   */
+  readonly others?: readonly string[];
 }

@@ -94,6 +94,15 @@ Timers pay nothing measurable.
 Deno's recorded-call figure is much higher than the others; its stack capture
 through the Node compatibility layer is slower. It has not been investigated.
 
+**A dependency's `require` of a built-in is ~12 µs** (0.6 µs bare), for the
+twelve modules a capability is reached through: a short stack is read to see
+which package is asking, so that it can be handed its own copy
+([ADR 0014](adr/0014-whose-permission-a-call-needs.md)). It is paid once per
+module per built-in, since modules keep what they require — a synthetic
+project of 600 packages each requiring three of them started 42 ms slower
+(Node 24). A `require` inside a function that runs per request pays it per
+request; hoist it.
+
 ## What this does not measure
 
 A real program. The workload is a loop over single calls, which is the right

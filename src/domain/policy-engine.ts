@@ -64,11 +64,69 @@ export class RulePolicyEngine implements PolicyEngine {
       return { allowed: true, sensitive };
     }
 
-    const pkg =
-      req.package === null
-        ? this.policy.default
-        : (this.policy.packages[req.package] ?? this.policy.default);
-    return evaluateCapability(req, pkg, sensitive);
+    const pkg = this.rulesFor(req.package);
+    const verdict = evaluateCapability(req, pkg, sensitive);
+    return verdict.allowed ? this.withEveryoneInvolved(req, pkg, verdict) : verdict;
+  }
+
+  private rulesFor(name: string | null): PackagePolicy {
+    return name === null
+      ? this.policy.default
+      : (this.policy.packages[name] ?? this.policy.default);
+  }
+
+  /**
+   * A call the asked package may make — but was it only that package asking?
+   *
+   * A grant belongs to a package, and a stack names only the package nearest
+   * the call. So a dependency with no rights of its own reaches for one that
+   * has them: `require('execa')('curl', …)` is attributed to `execa`, and
+   * `execa` may spawn. This is the confused deputy, and it is the reason a
+   * per-package policy is only as tight as its most generous grant.
+   *
+   * Everyone else involved is asked the same question. One that would be
+   * refused, and that the grant's `via` does not name, has borrowed the
+   * permission: noted on the event always, refused under `authority: 'chain'`.
+   */
+  private withEveryoneInvolved(
+    req: CapabilityRequest,
+    asked: PackagePolicy,
+    verdict: Verdict,
+  ): Verdict {
+    const others = req.others;
+    if (others === undefined || others.length === 0) {
+      return verdict;
+    }
+    const vouched = asked.via ?? [];
+    const borrowedBy: string[] = [];
+    for (const other of others) {
+      if (other === req.package || vouched.includes(other)) {
+        continue;
+      }
+      const theirs = evaluateCapability(
+        { ...req, package: other, origin: 'dependency' },
+        this.rulesFor(other),
+        verdict.sensitive,
+      );
+      if (!theirs.allowed) {
+        borrowedBy.push(other);
+      }
+    }
+    if (borrowedBy.length === 0) {
+      return verdict;
+    }
+    if (this.policy.authority !== 'chain') {
+      // Noted, and nothing else: a run that passed before still passes, and is
+      // no louder. Whether it should have passed is what `chain` decides.
+      return { ...verdict, borrowedBy };
+    }
+    const through = req.package ?? 'a call nobody could be named for';
+    return {
+      allowed: false,
+      sensitive: true,
+      borrowedBy,
+      reason: `${borrowedBy.join(', ')} may not do this, and reached it through ${through}`,
+    };
   }
 
   /**

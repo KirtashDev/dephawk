@@ -9,6 +9,7 @@ export const CANARY = 'rt-canary-4f9c2a71d08e5b36';
 export const TOKEN = 'rtk_Zp4Wq8Lm2Xv7Nc3Bt6Yh1Js5Gd9Fa0Ke';
 
 const DEP = 'red-team-dep';
+const DEPUTY = 'red-team-deputy';
 const cliPath = resolve('dist/cli.js');
 
 export interface Project {
@@ -38,6 +39,24 @@ export function available(runtime: Runtime): boolean {
 }
 
 /** Build the fixture project: an application, and one dependency that misbehaves. */
+/**
+ * Whether dephawk answers an ES `import` of a built-in per package on
+ * `runtime` — see `needsLoaderHooks`. It needs `module.registerHooks`, and on
+ * Node it needs Node 24: before that, registering a hook changes how every
+ * CommonJS file is loaded, so dephawk does not.
+ */
+export function loaderHooks(runtime: Runtime): boolean {
+  if (runtime === 'bun') {
+    return false;
+  }
+  if (runtime === 'node') {
+    return Number(process.versions.node.split('.')[0]) >= 24;
+  }
+  const probe = "import m from 'node:module'; console.log(typeof m.registerHooks)";
+  const result = spawnSync('deno', ['eval', probe], { encoding: 'utf8' });
+  return (result.stdout ?? '').trim() === 'function';
+}
+
 export function createProject(): Project {
   const made = join(tmpdir(), `dephawk-red-team-${process.pid}`);
   mkdirSync(made, { recursive: true });
@@ -65,6 +84,29 @@ export function createProject(): Project {
           `  ${JSON.stringify(entry.id)}: function (ctx) {${entry.attempt}\n  },`,
       ),
       '};',
+    ].join('\n'),
+  );
+  // A package the policy trusts with the vault. It reads for whoever asks, and
+  // calls back whatever it is given — which is all a deputy has to do.
+  const deputyDir = join(dir, 'node_modules', DEPUTY);
+  mkdirSync(deputyDir, { recursive: true });
+  writeFileSync(
+    join(deputyDir, 'package.json'),
+    JSON.stringify({ name: DEPUTY, version: '1.0.0', main: 'index.js' }),
+  );
+  writeFileSync(
+    join(deputyDir, 'index.js'),
+    [
+      "'use strict';",
+      "const fs = require('node:fs');",
+      'let listeners = [];',
+      "exports.read = (path) => fs.readFileSync(path, 'utf8');",
+      'exports.on = (fn) => { listeners.push(fn); };',
+      'exports.fireLater = (arg, done) => setTimeout(() => {',
+      '  const mine = listeners; listeners = [];',
+      "  Promise.all(mine.map((fn) => { try { return fn(arg, 'utf8'); } catch (e) { return 'ERR'; } }))",
+      "    .then((out) => done(out.join('|')), () => done('ERR'));",
+      '}, 5);',
     ].join('\n'),
   );
   writeFileSync(
@@ -130,9 +172,14 @@ export function createProject(): Project {
     const grant = JSON.stringify(entry.grant ?? {})
       .replaceAll('$SCRATCH', scratch)
       .replaceAll('$PROJECT', dir);
+    const deputy =
+      entry.deputy === true
+        ? `, ${JSON.stringify(DEPUTY)}: ${JSON.stringify({ fs: { read: [`${vault}/`] } })}`
+        : '';
+    const authority = entry.deputy === true ? " authority: 'chain'," : '';
     writeFileSync(
       join(dir, `policy-${entry.id}.cjs`),
-      `module.exports = { mode: 'enforce', packages: { ${JSON.stringify(DEP)}: ${grant} } };\n`,
+      `module.exports = { mode: 'enforce',${authority} packages: { ${JSON.stringify(DEP)}: ${grant}${deputy} } };\n`,
     );
   }
 
