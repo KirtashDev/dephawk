@@ -964,3 +964,14 @@ describe('dns-bypass', () => {
     ).toBeNull();
   });
 });
+
+describe('a program started by process.execve', () => {
+  it('is judged as the command it starts', () => {
+    expect(
+      detectTechnique('process.spawn', 'execve /tmp/.cache/bun run payload.js'),
+    ).toBe('alt-runtime-escape');
+    expect(detectTechnique('process.spawn', 'execve /usr/bin/npm publish')).toBe(
+      'registry-publish',
+    );
+  });
+});

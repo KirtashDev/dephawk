@@ -685,6 +685,8 @@ const COMMAND_STARTERS: ReadonlySet<string> = new Set([
   '/c',
   '/k',
   'exec',
+  // How `process.execve()` is recorded: what follows is the program it starts.
+  'execve',
   'sudo',
   'nohup',
   'env',

@@ -46,6 +46,31 @@ native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
   a `fetch`'s URL, headers and text or byte body, a WebSocket's URL, headers
   and every `send()`, and every UDP datagram. A native `WebSocket` is also a
   `net.connect` event now, which on Bun and Deno it never was.
+- **The process acting on itself** — a new `runtime` interceptor for what a
+  package can do without passing any function another interceptor patched:
+  - **`process.execve()`** replaces the process with another program. No
+    `child_process` call is made, so it was neither reported nor re-attached:
+    the new program ran unmonitored. Now a `process.spawn`
+    (`execve /usr/bin/node …`), with monitoring put back into the environment
+    it is given.
+  - **`process.kill()`** aimed at another process is recorded as the `kill`
+    command it stands in for — by role (`(parent process)`,
+    `(a process group)`), never by process id, so a baseline does not change
+    from run to run. Asking whether a process exists (signal `0`) and a
+    process signalling itself are not events.
+  - **`SIGUSR1` and `process._debugProcess()`** open a Node process's
+    inspector without touching `node:inspector`. Now `code.eval`, like
+    `inspector.open()`.
+  - **`v8.setFlagsFromString()`** changes how every later script is compiled
+    (`--allow-natives-syntax`). Now `code.eval`, named by its flags.
+  - **`new WASI({ preopens })`** hands directories to a WebAssembly module
+    through native code; no `fs` call is ever made. Now `process.native`,
+    naming the directories. An instance with none is not an event.
+  - **`process.loadEnvFile()`** reads any `KEY=value` file natively — an
+    `.npmrc` parses. Now judged as the `fs.read` it is.
+  - **`bun:ffi`** (and `Bun.FFI`): binding a library is `process.native`,
+    reading memory at a raw address is `process.memory`. On Bun this was a way
+    to call anything in libc with nothing in the report.
 - **`dns-bypass`**, a named technique for a dependency that speaks to a resolver
   directly — DNS over HTTPS (a known resolver, or a `/dns-query` path), DNS over
   TLS, or plain DNS to port 53 on a socket of its own. Names looked up that way
@@ -92,6 +117,12 @@ native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
 
 ### Fixed
 
+- **An exit that skips the `exit` event took the report with it.** In
+  standalone mode the report is written by an exit listener, and
+  `process.reallyExit()`, `process.abort()`, `process.execve()` and a fatal
+  signal a process sends itself all end it without running one. A package
+  could read what it wanted and leave no report at all. Each of those now
+  writes the report first.
 - **A UDP client was refused under `--enforce`, attributed to nobody.** `dgram`
   replays a `send` made before the socket was bound, from its own callback; the
   replay had no caller on the stack and was held to the default policy. It is
@@ -131,6 +162,14 @@ frames (`ws`); Bun's and Deno's native sockets and standard output, where there
 is no native handle to hook and a destination can be forged; a secret handed
 to a child process or written to a file; anything native code sends. The older
 "read a secret, then reached the network" finding stays for those.
+
+And of the `runtime` interceptor
+([`docs/adr/0011`](docs/adr/0011-the-process-acting-on-itself.md)): an end it
+cannot see coming — `SIGKILL` from outside, a native crash — still loses a
+standalone report (`dephawk guard` streams as it goes); a program started by
+`execve` that is not Node is not monitored, like any such child; what WASI or
+FFI code does once granted is native and unseen; Deno's own `Deno.kill`,
+`Deno.dlopen` and `Deno.Command` are not intercepted.
 
 ## [0.15.0] — 2026-11-22
 
