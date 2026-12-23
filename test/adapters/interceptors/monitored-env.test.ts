@@ -294,3 +294,30 @@ describe('a hardened run', () => {
     expect(monitoring.imports).toEqual([`--import ${REGISTER}`]);
   });
 });
+
+describe('restoreWorkerOptions on a runtime whose workers take no loader flags', () => {
+  it('leaves execArgv alone and still repairs the environment', () => {
+    const monitoring = captureMonitoringEnv(started);
+
+    const { options, restored } = restoreWorkerOptions(
+      { execArgv: [], env: {} },
+      monitoring,
+      [],
+      false,
+    );
+
+    expect(options['execArgv']).toEqual([]);
+    expect(restored).not.toContain('execArgv');
+    expect((options['env'] as NodeJS.ProcessEnv)['DEPHAWK_POLICY']).toBe(
+      started['DEPHAWK_POLICY'],
+    );
+  });
+
+  it('does not switch an eval worker to --require either', () => {
+    const monitoring = captureMonitoringEnv(started);
+
+    const { restored } = restoreWorkerOptions({ eval: true }, monitoring, [], false);
+
+    expect(restored).toEqual([]);
+  });
+});

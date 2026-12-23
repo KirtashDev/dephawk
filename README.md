@@ -669,7 +669,7 @@ overridable — compose your own.
 | ------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | Node 20 / 22  | `dephawk run node app.js`        | the reference — full suite in CI                                                                                                      |
 | **Bun** ≥ 1.2 | `dephawk run bun app.js`         | attributed, enforceable, and **Bun’s native API** (`Bun.file`, `Bun.write`, `Bun.spawn`, `Bun.$`, `Bun.serve`, `Bun.connect`) watched |
-| **Deno** 2.x  | `dephawk run deno run -A app.ts` | attributed and enforceable through Deno’s Node compatibility layer                                                                    |
+| **Deno** 2.x  | `dephawk run deno run -A app.ts` | attributed through Deno’s Node compatibility layer — **visibility, not a boundary**: see below                                        |
 
 Use `dephawk run` rather than a bare preload on Bun. Bun’s engine
 (JavaScriptCore) implements proper tail calls, so `return f()` _removes the
@@ -680,6 +680,13 @@ event as unknown origin (deny-by-default under `--enforce`) instead of trusting
 whichever frame survived. Deno’s own `Deno.*` APIs (`Deno.readTextFile`,
 `Deno.Command`) are not intercepted yet — its permission flags are the better
 guard for those.
+
+On Deno three things are structurally out of reach: an ES module’s _named_
+import of a `node:` built-in (it binds to Deno’s own function, not the object
+dephawk patches), `deno` child processes, and workers. Use Deno’s permission
+flags as the boundary there — `dephawk run --harden` adds `--deny-run` and
+`--deny-ffi` — and dephawk for who did what. The
+[red-team matrix](docs/red-team.md) lists every case, per runtime.
 
 To see what is actually hooked on the runtime in front of you — member by
 member, including what that runtime does not have — ask it:

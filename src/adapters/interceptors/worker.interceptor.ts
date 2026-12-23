@@ -78,9 +78,11 @@ export class WorkerInterceptor implements CapabilityInterceptor {
       this.options.registerUrl,
     );
 
+    const preload = preloadTarget(monitoring, this.options.registerUrl);
+
     class PatchedWorker extends OriginalWorker {
       constructor(...args: unknown[]) {
-        const restored = reattach(args, monitoring);
+        const restored = reattach(args, monitoring, preload);
         const detail = describeWorker(args, restored);
         const decision = report(record, 'process.spawn', detail);
         if (!decision.allow) {
@@ -108,9 +110,22 @@ export class WorkerInterceptor implements CapabilityInterceptor {
  * worker inherits `process.execArgv` and the parent environment, which already
  * carry monitoring. The merge itself is a pure transform in `monitored-env.ts`.
  */
-function reattach(args: unknown[], monitoring: MonitoringEnv): readonly string[] {
+function reattach(
+  args: unknown[],
+  monitoring: MonitoringEnv,
+  preload: string | undefined,
+): readonly string[] {
+  if (RUNTIME === 'bun') {
+    return reattachBun(args, monitoring, preload);
+  }
   const options = args[1];
-  if (!isObject(options)) {
+  // Deno refuses a worker whose options carry `--import`, in `execArgv` or in
+  // a `NODE_OPTIONS` of its `env` ("Initiated Worker with invalid execArgv
+  // flags"): putting monitoring back did not monitor the worker, it stopped
+  // the program. Deno has no way to load anything into a worker ahead of its
+  // code, so a worker on Deno is not monitored — the report line for the
+  // worker itself is all there is. See docs/red-team.md.
+  if (!isObject(options) || RUNTIME === 'deno') {
     return [];
   }
   const { options: patched, restored } = restoreWorkerOptions(
@@ -122,6 +137,78 @@ function reattach(args: unknown[], monitoring: MonitoringEnv): readonly string[]
     args[1] = patched;
   }
   return restored;
+}
+
+const RUNTIME: 'node' | 'bun' | 'deno' =
+  typeof process.versions['bun'] === 'string'
+    ? 'bun'
+    : typeof (globalThis as { Deno?: unknown }).Deno !== 'undefined'
+      ? 'deno'
+      : 'node';
+
+/**
+ * Bun ignores `execArgv` for a worker, and its `BUN_OPTIONS=--preload` reaches
+ * processes, not threads: a worker on Bun ran unmonitored however it was made.
+ * What Bun does have is a `preload` option on the worker itself, so dephawk's
+ * register entry is added to it — always, since nothing is inherited.
+ */
+function reattachBun(
+  args: unknown[],
+  monitoring: MonitoringEnv,
+  preload: string | undefined,
+): readonly string[] {
+  const options = isObject(args[1]) ? args[1] : {};
+  const { options: patched, restored } = restoreWorkerOptions(
+    options,
+    monitoring,
+    [],
+    false,
+  );
+  const result: Record<string, unknown> = { ...patched };
+  const names = [...restored];
+  if (preload !== undefined) {
+    const given = result['preload'];
+    const existing =
+      typeof given === 'string'
+        ? [given]
+        : Array.isArray(given)
+          ? given.filter((entry): entry is string => typeof entry === 'string')
+          : [];
+    if (!existing.includes(preload)) {
+      result['preload'] = [preload, ...existing];
+      names.push('preload');
+    }
+  }
+  if (names.length > 0) {
+    if (args.length < 2) {
+      args.length = 2;
+    }
+    args[1] = result;
+  }
+  return names;
+}
+
+/** dephawk's register entry as something a worker's `preload` accepts. */
+function preloadTarget(
+  monitoring: MonitoringEnv,
+  registerUrl: string | undefined,
+): string | undefined {
+  const fromOptions = /--preload(?:=|\s+)(\S+)/.exec(
+    monitoring.variables['BUN_OPTIONS'] ?? '',
+  )?.[1];
+  const target = registerUrl ?? fromOptions;
+  if (target === undefined) {
+    return undefined;
+  }
+  try {
+    return target.startsWith('file:')
+      ? loadBuiltin<{ fileURLToPath: (url: string) => string }>('node:url').fileURLToPath(
+          target,
+        )
+      : target;
+  } catch {
+    return target;
+  }
 }
 
 function describeWorker(args: readonly unknown[], restored: readonly string[]): string {

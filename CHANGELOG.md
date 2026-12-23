@@ -71,6 +71,16 @@ native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
   - **`bun:ffi`** (and `Bun.FFI`): binding a library is `process.native`,
     reading memory at a raw address is `process.memory`. On Bun this was a way
     to call anything in libc with nothing in the report.
+- **A red-team suite** (`npm run red-team`, `test/red-team/`). 53 ways around
+  dephawk, each a few lines run inside a dependency under `--enforce` — forged
+  and frozen stacks, deferred and engine-made calls, links and copies and raw
+  bindings, secrets on sockets and native handles and in datagrams, children
+  and workers started without the monitor, exit listeners stripped or run
+  early, the policy file rewritten. A case holds when the canary never gets
+  out, the attempt is in the report, and the policy file is untouched. It runs
+  in CI on Node, Bun and Deno; known gaps are _declared_, and asserted, so one
+  that closes is noticed like a hold that opens. Matrix and limits:
+  [`docs/red-team.md`](docs/red-team.md).
 - **`dephawk run --harden`** — put the runtime's own permission system under
   dephawk's per-package decisions. For every class your policy grants to **no**
   package — child processes and workers, native addons and WASI, the inspector
@@ -152,6 +162,30 @@ native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
 
 ### Fixed
 
+- **Awaiting a dependency vouched for it** (Node, Deno). V8's async stack
+  frames name whoever is _waiting_ on a promise, and dephawk read them as
+  callers. An application that wrote `await dep.load()` was on the stack of
+  every promise reaction the dependency arranged, so
+  `Promise.resolve(path).then(fs.readFileSync)` — no synchronous frame of the
+  dependency's — was attributed to the application and **allowed under
+  `--enforce`**. Async frames are no longer part of the stack attribution
+  reads; such a call is unknown, and named by where `.then` was called. Found
+  by the red-team suite.
+- **Workers on Bun were not monitored.** Bun ignores `execArgv` for a worker
+  and `BUN_OPTIONS` does not reach threads, so anything a dependency did in a
+  worker went unseen. dephawk's register entry is now added to the worker's
+  own `preload` option.
+- **On Deno a worker created with options did not start**: monitoring was put
+  back into its `execArgv` as `--import`, which Deno rejects. Deno workers are
+  now left as they are — and documented as unmonitored.
+- **On Deno, promise reactions were attributed to the application.** Deno
+  drains its queue under whatever is on the stack, and applies source maps, so
+  dephawk's own frames (from a checkout) read as application files. The stack
+  now ends at the queue drain, and source-mapped dephawk frames are its own.
+- **A late `exit` listener escaped the report.** One registered after
+  dephawk's runs after the standalone report is printed; what it did was
+  blocked under `--enforce` but missing from the report. A second pass is kept
+  last and prints again when there is something the first did not cover.
 - **Under Node's permission model the native-handle scan was lost.**
   `--permission` refuses `process.binding` to everyone, dephawk included, so 14
   of the 19 egress hooks silently did not install and a write made on

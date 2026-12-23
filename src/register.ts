@@ -210,12 +210,25 @@ function installStandaloneMode(
   // to its sink. Re-assert dephawk's own handlers after any listener removal so
   // the report still fires. (Reaching `EventEmitter.prototype` directly can still
   // bypass this — attribution is high-signal, not tamper-proof; see docs/adr/0002.)
-  hardenExitListeners([
-    ['beforeExit', onBeforeExit],
-    ['exit', onExit],
-    ['SIGINT', onSigint],
-    ['SIGTERM', onSigterm],
-  ]);
+  //
+  // `onExit` runs first among `exit` listeners — it was registered before any
+  // dependency loaded — so whatever a *later* listener does happened after the
+  // report was printed. A second pass is kept last for that: it prints again
+  // only when there is something the first did not cover. Both stay: the first
+  // because a later listener that throws ends the process before the last one
+  // runs; the last because the first cannot see what has not happened yet.
+  const onExitLast = (): void => onExit();
+  process.on('exit', onExitLast);
+  hardenExitListeners(
+    [
+      ['beforeExit', onBeforeExit],
+      ['exit', onExit],
+      ['exit', onExitLast],
+      ['SIGINT', onSigint],
+      ['SIGTERM', onSigterm],
+    ],
+    ['exit', onExitLast],
+  );
 }
 
 /**
@@ -227,15 +240,20 @@ function installStandaloneMode(
  */
 function hardenExitListeners(
   guarded: ReadonlyArray<readonly [string, (...args: unknown[]) => void]>,
+  trailing?: readonly [string, (...args: unknown[]) => void],
 ): void {
   const proc = process as unknown as {
     listeners(event: string): unknown[];
     on(event: string, handler: (...args: unknown[]) => void): unknown;
   } & Record<string, unknown>;
+  // The originals, taken before anything below replaces them: the wrappers
+  // must not re-enter one another.
+  const append = (proc['on'] as (...args: unknown[]) => unknown).bind(proc);
+  const remove = (proc['removeListener'] as (...args: unknown[]) => unknown).bind(proc);
   const reassert = (): void => {
     for (const [event, handler] of guarded) {
       if (!proc.listeners(event).includes(handler)) {
-        proc.on(event, handler);
+        append(event, handler);
       }
     }
   };
@@ -251,6 +269,35 @@ function hardenExitListeners(
       value: (...args: unknown[]): unknown => {
         const result = bound(...args);
         reassert();
+        return result;
+      },
+    });
+  }
+  if (trailing === undefined) {
+    return;
+  }
+  // Keep one listener last: after anything is appended for its event, take it
+  // out and put it back at the end. Through the originals, so neither step
+  // re-enters the wrappers here.
+  const [event, last] = trailing;
+  for (const key of ['on', 'addListener', 'once'] as const) {
+    const original = proc[key];
+    if (typeof original !== 'function') {
+      continue;
+    }
+    const bound = (original as (...args: unknown[]) => unknown).bind(proc);
+    Object.defineProperty(proc, key, {
+      configurable: true,
+      writable: true,
+      value: (...args: unknown[]): unknown => {
+        const result = bound(...args);
+        if (args[0] === event && args[1] !== last) {
+          const current = proc.listeners(event);
+          if (current[current.length - 1] !== last) {
+            remove(event, last);
+            append(event, last);
+          }
+        }
         return result;
       },
     });

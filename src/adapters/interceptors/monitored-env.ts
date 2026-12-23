@@ -150,6 +150,8 @@ export function restoreWorkerOptions(
   options: Record<string, unknown>,
   monitoring: MonitoringEnv,
   baseExecArgv: readonly string[] = [],
+  /** False on a runtime whose workers do not take loader flags in `execArgv`. */
+  viaExecArgv = true,
 ): RestoredWorkerOptions {
   const patched: Record<string, unknown> = { ...options };
   const restored: string[] = [];
@@ -162,7 +164,9 @@ export function restoreWorkerOptions(
   // `new Worker(code, { eval: 1 })` runs code just as `eval: true` does — any
   // truthy value enables it — so the reattach has to trigger on truthiness, not
   // on a strict `=== true` a dependency sidesteps with `eval: 1`.
-  if (options['eval']) {
+  if (!viaExecArgv) {
+    /* only the environment can be put back here */
+  } else if (options['eval']) {
     // An `eval` worker does not honour `--import` in execArgv — verified on Node
     // 20 and 22 — and with no execArgv it inherits `process.execArgv`, whose
     // `--import` is equally useless to it. So it runs entirely unmonitored unless
