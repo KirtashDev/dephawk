@@ -159,6 +159,12 @@ function formatStack(_error: unknown, frames: readonly NodeJS.CallSite[]): strin
   let out = 'Error';
   try {
     for (const frame of frames) {
+      if (isAwaiter(frame)) {
+        continue;
+      }
+      if (isQueueDrain(frame)) {
+        break;
+      }
       out += `\n    at ${formatFrame(frame)}`;
     }
   } catch {
@@ -166,6 +172,56 @@ function formatStack(_error: unknown, frames: readonly NodeJS.CallSite[]): strin
   }
   lastFormatted = out;
   return out;
+}
+
+/**
+ * Whether a frame is one of V8's *async* frames: a function that is not
+ * running, but is waiting on the promise whose reaction is.
+ *
+ * Such a frame says who will receive the result, not who made the call — and
+ * the two are different parties exactly when it matters. An application that
+ * writes `await dep.load()` is on the async stack of every promise reaction
+ * `dep` arranges; so `Promise.resolve(path).then(fs.readFileSync.bind(fs))`,
+ * which has no synchronous frame of the dependency's at all, used to read as
+ * the application's own call and was allowed under `--enforce`. Awaiting a
+ * dependency is not vouching for it.
+ *
+ * Dropped, the stack is what is actually executing; where that is nothing,
+ * the call is `unknown` and the scheduling context (where `.then` was called)
+ * names the author instead.
+ */
+function isAwaiter(frame: NodeJS.CallSite): boolean {
+  try {
+    const site = frame as NodeJS.CallSite & {
+      isAsync?: () => boolean;
+      isPromiseAll?: () => boolean;
+    };
+    return site.isAsync?.() === true || site.isPromiseAll?.() === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a frame is the runtime draining its queue of ticks and promise
+ * reactions — the bottom of a task, below which nothing is a caller.
+ *
+ * On Node that frame is the last one anyway. Deno drains the queue from
+ * wherever it happens to be: at the end of loading a CommonJS module the
+ * frames *under* the drain are the module loader and the application file that
+ * was being loaded, so every promise reaction a dependency had queued ran with
+ * the application on its stack, and was attributed to it.
+ */
+function isQueueDrain(frame: NodeJS.CallSite): boolean {
+  try {
+    if (frame.getFunctionName() !== 'processTicksAndRejections') {
+      return false;
+    }
+    const file = frame.getFileName() ?? '';
+    return file.startsWith('ext:core/') || file.startsWith('node:internal/process/');
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -271,3 +271,39 @@ describe('StackAttributor — remembered stacks', () => {
     expect(attributor.attribute(stack).package).toBe('evil');
   });
 });
+
+describe('dephawk frames a runtime has source-mapped', () => {
+  // Deno applies source maps to stack traces, so dephawk's own frames are
+  // reported under the `src/` beside its bundle rather than in the bundle.
+  const checkout = new StackAttributor({ selfRoot: '/work/dephawk/dist/' });
+
+  it('are still its own, not the application’s', () => {
+    const stack = [
+      'Error',
+      '    at report (/work/dephawk/src/adapters/interceptors/support.ts:394:15)',
+      '    at /work/dephawk/src/adapters/interceptors/fs.interceptor.ts:342:24',
+    ].join('\n');
+
+    // Nobody else on the stack: unknown, not "your code".
+    expect(checkout.attribute(stack).origin).toBe('unknown');
+  });
+
+  it('do not hide the dependency underneath', () => {
+    const stack = [
+      'Error',
+      '    at report (/work/dephawk/src/adapters/interceptors/support.ts:394:15)',
+      '    at read (/app/node_modules/left-pad/index.js:3:10)',
+    ].join('\n');
+
+    expect(checkout.attribute(stack)).toMatchObject({
+      origin: 'dependency',
+      package: 'left-pad',
+    });
+  });
+
+  it('claim nothing beyond the bundle’s own sibling', () => {
+    const stack = ['Error', '    at main (/work/other/src/index.ts:1:1)'].join('\n');
+
+    expect(checkout.attribute(stack).origin).toBe('application');
+  });
+});

@@ -78,12 +78,24 @@ const SELF: FrameKind = { kind: 'self' };
 export class StackAttributor implements Attributor {
   private readonly selfPackage: string;
   private readonly selfRoot: string | null;
+  /**
+   * Where dephawk's frames appear to live on a runtime that applies source
+   * maps to stack traces (Deno): the `src/` next to the bundle, not the bundle.
+   * From a checkout that is not under `node_modules`, so those frames read as
+   * application code — and a call with nobody else on its stack, which should
+   * be `unknown`, was waved through as the user's own.
+   */
+  private readonly selfSources: string | null;
   private readonly maxFrames: number;
   private readonly cache = new Map<string, Attribution>();
 
   constructor(options: StackAttributorOptions = {}) {
     this.selfPackage = options.selfPackage ?? 'dephawk';
     this.selfRoot = options.selfRoot === undefined ? selfDirectory() : options.selfRoot;
+    this.selfSources =
+      this.selfRoot !== null && this.selfRoot.endsWith('/dist/')
+        ? `${this.selfRoot.slice(0, -'dist/'.length)}src/`
+        : null;
     this.maxFrames = options.maxFrames ?? 12;
   }
 
@@ -162,6 +174,9 @@ export class StackAttributor implements Attributor {
       return INTERNAL; // data:, blob:, http: — evaluated code, not a file on disk
     }
     if (this.selfRoot !== null && location.includes(this.selfRoot)) {
+      return SELF;
+    }
+    if (this.selfSources !== null && location.includes(this.selfSources)) {
       return SELF;
     }
     if (location.includes(NODE_MODULES)) {
