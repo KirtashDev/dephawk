@@ -1,0 +1,151 @@
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import type { InstallerProfile } from '../domain/installer.js';
+
+/**
+ * The package managers whose own work `guard` sets apart, by the command that
+ * starts them and the name their own `package.json` carries.
+ *
+ * Bun is absent on purpose: it is not written in JavaScript, so there is
+ * nothing of its own for the monitor to have recorded.
+ */
+const INSTALLERS: Readonly<Record<string, string>> = {
+  npm: 'npm',
+  npx: 'npm',
+  pnpm: 'pnpm',
+  pnpx: 'pnpm',
+  yarn: 'yarn',
+  yarnpkg: 'yarn',
+};
+
+/** `npm`, `npm.cmd`, `/usr/local/bin/npm` → `npm`. */
+function commandName(command: string): string {
+  return basename(command)
+    .toLowerCase()
+    .replace(/\.(?:cmd|exe|ps1|c?js)$/, '');
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Where a command would be run from: the path given, or the first on `PATH`. */
+function whereIs(command: string, env: NodeJS.ProcessEnv, cwd: string): string | null {
+  if (isAbsolute(command) || command.includes('/') || command.includes('\\')) {
+    const path = resolve(cwd, command);
+    return isFile(path) ? path : null;
+  }
+  const extensions = process.platform === 'win32' ? ['.cmd', '.exe', ''] : [''];
+  for (const directory of (env['PATH'] ?? env['Path'] ?? '').split(delimiter)) {
+    if (directory === '') {
+      continue;
+    }
+    for (const extension of extensions) {
+      const candidate = join(directory, `${command}${extension}`);
+      if (isFile(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+function packageNameAt(directory: string): string | null {
+  try {
+    const manifest = JSON.parse(
+      readFileSync(join(directory, 'package.json'), 'utf8'),
+    ) as {
+      name?: unknown;
+    };
+    return typeof manifest.name === 'string' ? manifest.name : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The directory a package manager's own code is in, from the file that starts
+ * it.
+ *
+ * `…/bin/npm` is a link to `…/lib/node_modules/npm/bin/npm-cli.js`: follow it,
+ * and walk up to the `package.json` that says `npm`. On Windows the file on
+ * `PATH` is `npm.cmd`, with the package in `node_modules\npm` beside it.
+ *
+ * The directory is found from the command that is about to be run — not from a
+ * name in a stack, and not from an environment variable, both of which the
+ * code being watched could set.
+ */
+function rootOf(binary: string, name: string): string | null {
+  let real: string;
+  try {
+    real = realpathSync(binary);
+  } catch {
+    return null;
+  }
+  let directory = dirname(real);
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (packageNameAt(directory) === name) {
+      return directory;
+    }
+    const parent = dirname(directory);
+    if (parent === directory) {
+      break;
+    }
+    directory = parent;
+  }
+  const beside = join(dirname(real), 'node_modules', name);
+  if (packageNameAt(beside) === name) {
+    try {
+      return realpathSync(beside);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export interface InstallerInputs {
+  readonly command: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly cwd: string;
+  /** The registry hosts this install is configured to reach. */
+  readonly registries: readonly string[];
+}
+
+/**
+ * Which package manager a command is, and where it lives — or null when the
+ * command is not one whose own work can be told apart (`sh -c "npm ci"`, a
+ * `make` target, Bun). Then nothing is set apart and the report is whole, as
+ * it always was.
+ */
+export function installerProfile(inputs: InstallerInputs): InstallerProfile | null {
+  const name = INSTALLERS[commandName(inputs.command)];
+  if (name === undefined) {
+    return null;
+  }
+  const binary = whereIs(inputs.command, inputs.env, inputs.cwd);
+  const root = binary === null ? null : rootOf(binary, name);
+  if (root === null) {
+    return null;
+  }
+  let project = inputs.cwd;
+  try {
+    project = realpathSync(inputs.cwd);
+  } catch {
+    /* as given */
+  }
+  const projects = project === inputs.cwd ? [project] : [project, inputs.cwd];
+  // A package manager found inside the project it is about to install into is
+  // one of that project's dependencies — `node_modules/.bin` came first on
+  // `PATH`, as it does under `npm run`. It may be exactly what it says. It is
+  // also what a dependency with a `bin` called `npm` looks like, so its work
+  // is not set apart: the report stays whole.
+  if (projects.some((each) => root === each || root.startsWith(`${each}${sep}`))) {
+    return null;
+  }
+  return { name, roots: [root], registries: inputs.registries, projects };
+}
