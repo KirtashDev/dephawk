@@ -675,16 +675,23 @@ bubblewrap on Linux), with the rules worked out from your policy:
 
 ```
 dephawk: sandboxed by the OS (sandbox-exec) — the whole process tree, your own code included:
-           network  loopback only
+           network  loopback, and only api.stripe.com, *.sentry.io — through dephawk's proxy, by name
            secrets  26 credential stores hidden (~/.ssh, ~/.gnupg, ~/.config/gcloud, ~/.docker, +22), and the keychain
            writes   only ~/app, /private/tmp, +1
 ```
 
-Credential stores are hidden, the network is loopback only, and writes are
-confined to the project and temp — each unless some package is granted it, in
-which case the line says which. It holds in observe mode, against native code,
-and against a spawned `cat ~/.ssh/id_ed25519`, because it is not dephawk doing
-the refusing. dephawk still reports who tried.
+Credential stores are hidden, writes are confined to the project and temp, and
+the network is closed to everything but this machine and **the hosts your
+policy grants** — for `dephawk guard --sandbox npm ci`, the registries and
+nothing else. Those go out through a proxy dephawk runs outside the sandbox,
+which connects by name and refuses the rest; a `fetch`, a raw socket, a native
+addon and a spawned `curl` all meet the same answer. It holds in observe mode,
+because it is not dephawk doing the refusing. dephawk still reports who tried.
+
+```bash
+dephawk guard --sandbox npm ci                            # registries only
+dephawk run --sandbox --sandbox-connect api.example.com node server.js
+```
 
 | layer                            | decides          | enforced by                 | names the package |
 | -------------------------------- | ---------------- | --------------------------- | ----------------- |
@@ -693,8 +700,8 @@ the refusing. dephawk still reports who tried.
 | OS sandbox (`--sandbox`)         | per process tree | the kernel                  | no                |
 
 Each lower layer is coarser and harder to get around. What each one stops, what
-it does not, and what still needs something outside the machine — an egress
-proxy for per-host guarantees, seccomp, a VM — is in
+it does not, and what still needs something outside the machine — TLS
+inspection, seccomp, a VM — is in
 [`docs/hardening.md`](docs/hardening.md).
 
 **This is an honest threat model.** dephawk is a high-signal _tripwire and

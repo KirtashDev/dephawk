@@ -1,5 +1,17 @@
 #!/usr/bin/env node
-import { sandboxCommand, sandboxNotice } from './composition/os-sandbox.js';
+import {
+  egressSummary,
+  installRegistries,
+  startEgress,
+  type EgressRoute,
+} from './composition/egress.js';
+import {
+  sandboxCommand,
+  sandboxNotice,
+  sandboxPlanFor,
+  sandboxPlatform,
+} from './composition/os-sandbox.js';
+import { parseConnectList } from './domain/egress.js';
 import {
   isSandboxKeep,
   SANDBOX_KEEPABLE,
@@ -7,6 +19,7 @@ import {
 } from './domain/os-sandbox.js';
 import {
   checkAdvisories,
+  privateRegistriesHere,
   readLockfiles,
   type AdvisoryMode,
 } from './composition/advisory-gate.js';
@@ -219,13 +232,20 @@ Options:
                          Linux), set from your policy: credential stores hidden,
                          no network but loopback, writes only to the project
                          and temp — each unless some package is granted it.
-                         Enforced by the kernel, so it holds against native
-                         code and spawned programs too
+                         Hosts granted with net.connect are the only ones
+                         reachable, for the whole tree, through a proxy dephawk
+                         runs outside the sandbox (an install also reaches its
+                         registries). Enforced by the kernel, so it holds
+                         against native code and spawned programs too
   --sandbox-keep <list>  with --sandbox, what your own code needs left open:
                          network, writes (comma-separated)
   --sandbox-read <paths> credential stores your own code reads, e.g. ~/.aws
   --sandbox-write <paths>
                          more places your own code writes
+  --sandbox-connect <hosts>
+                         hosts your own code reaches, as net.connect writes
+                         them (api.example.com, *.example.com), or host=address
+                         to reach a host at a fixed address
   --advisories           before running, look every package in the lockfile up
                          in the OpenSSF malware advisories (osv.dev) and refuse
                          to run if one is listed; after, check what the install
@@ -317,6 +337,19 @@ export async function run(argv: readonly string[]): Promise<number> {
     return 1;
   }
   const drafting = subcommand === 'init';
+  if (drafting && parsed.sandbox) {
+    // Said, not skipped: a run someone believes is confined and is not is
+    // worse than one that does not start.
+    process.stderr.write(
+      'dephawk: --sandbox does not go with init — init learns what a run does, and a confined run would teach it less. Run init first, then run --sandbox with the policy it wrote.\n',
+    );
+    return 1;
+  }
+  if (drafting && parsed.harden) {
+    process.stderr.write(
+      'dephawk: --harden is not applied while init is learning — this run is not restricted\n',
+    );
+  }
 
   const outPath = resolve(parsed.outPath ?? 'dephawk.config.js');
   if (drafting && existsSync(outPath) && !parsed.force) {
@@ -403,24 +436,60 @@ export async function run(argv: readonly string[]): Promise<number> {
   // whatever route is taken to it.
   let monitoredCommand = command;
   let monitoredEnv = env;
+  let egress: EgressRoute | null = null;
   if (parsed.sandbox && !drafting) {
-    const sandboxed = sandboxCommand({
+    const install = subcommand === 'guard';
+    const request = {
       policy,
       command,
       args: monitoredArgs,
       env,
       cwd: process.cwd(),
-      install: subcommand === 'guard',
+      install,
       keep: parsed.sandboxKeep,
       readable: parsed.sandboxRead,
       writable: parsed.sandboxWrite,
       protect: [configPath, baselinePath].filter((path): path is string => path !== null),
-    });
+      connect: parsed.sandboxConnect,
+      pins: parsed.sandboxPins,
+      registries: install
+        ? installRegistries(process.cwd(), env, readLockfiles(process.cwd()).packages)
+        : [],
+    };
+    // Hosts are granted: the way to them is a proxy outside the sandbox, which
+    // has to be listening before the sandbox is made around the command.
+    const platform = sandboxPlatform();
+    const plan = platform === null ? null : sandboxPlanFor(request, platform);
+    if (platform !== null && plan !== null && plan.network === 'hosts') {
+      const started = await startEgress({
+        rules: plan.egress,
+        env,
+        platform,
+        execPath: process.execPath,
+        bridgePath: fileURLToPath(new URL('./egress-bridge.js', import.meta.url)),
+      });
+      if (!started.ok) {
+        process.stderr.write(`dephawk: ${started.reason}\n`);
+        return 1;
+      }
+      egress = started.route;
+    }
+    const sandboxed = sandboxCommand(
+      egress === null ? request : { ...request, env: egress.env, inner: egress.inner },
+    );
     if (!sandboxed.ok) {
+      await egress?.close();
       process.stderr.write(`dephawk: ${sandboxed.reason}\n`);
       return 1;
     }
-    process.stderr.write(sandboxNotice(sandboxed, env['HOME'] ?? safeHome()));
+    process.stderr.write(
+      sandboxNotice(
+        egress === null
+          ? sandboxed
+          : { ...sandboxed, notes: [...sandboxed.notes, ...egress.notes] },
+        env['HOME'] ?? safeHome(),
+      ),
+    );
     monitoredCommand = sandboxed.command;
     monitoredArgs = sandboxed.args;
     monitoredEnv = sandboxed.env;
@@ -436,6 +505,7 @@ export async function run(argv: readonly string[]): Promise<number> {
             ? {}
             : { endpoint: parsed.advisoriesUrl }),
           privateScopes: parsed.advisoriesPrivate,
+          privateRegistries: privateRegistriesHere(process.cwd(), process.env),
         };
   let lockedBefore: readonly LockedPackage[] = [];
   if (gate !== null) {
@@ -451,8 +521,19 @@ export async function run(argv: readonly string[]): Promise<number> {
         'dephawk: no lockfile here to check first — what this install writes is checked after it\n',
       );
     }
+    // A lockfile that is there and was not understood has not been checked,
+    // and "0 packages, none listed" would say that it had.
+    for (const file of locked.unparsed) {
+      process.stderr.write(
+        gate.mode === 'strict'
+          ? `dephawk: ${file} could not be read as a lockfile, so nothing in it was checked — and --advisories=strict says not to go on without that\n`
+          : `dephawk: ${file} could not be read as a lockfile — NOTHING in it was checked against the advisories. --advisories=strict stops instead.\n`,
+      );
+    }
     const { outcome } = await checkAdvisories(lockedBefore, 'before', gate);
-    if (outcome === 'refused' || (outcome === 'unchecked' && gate.mode === 'strict')) {
+    const unchecked = outcome === 'unchecked' || locked.unparsed.length > 0;
+    if (outcome === 'refused' || (unchecked && gate.mode === 'strict')) {
+      await egress?.close();
       return ADVISORY_EXIT_CODE;
     }
   }
@@ -463,14 +544,33 @@ export async function run(argv: readonly string[]): Promise<number> {
     monitoredEnv,
   );
   const events = drainSink(sink);
+  if (egress !== null) {
+    process.stderr.write(egressSummary(egress.attempts()));
+    await egress.close();
+  }
 
   // …and after: what the install itself resolved and wrote down.
+  // Under `strict`, what the install added and nobody could look up fails the
+  // run as well: the promise is that nothing goes unchecked, and by now it is
+  // on disk.
   let installedMalware = false;
   if (gate !== null && started) {
-    const added = addedPackages(lockedBefore, readLockfiles(process.cwd()).packages);
+    const lockedAfter = readLockfiles(process.cwd());
+    const added = addedPackages(lockedBefore, lockedAfter.packages);
+    let unchecked = false;
+    for (const file of lockedAfter.unparsed) {
+      unchecked = true;
+      process.stderr.write(
+        `dephawk: ${file}, as this install left it, could not be read as a lockfile — what it added was NOT checked against the advisories\n`,
+      );
+    }
     if (added.length > 0) {
       const { outcome } = await checkAdvisories(added, 'after', gate);
       installedMalware = outcome === 'refused';
+      unchecked ||= outcome === 'unchecked';
+    }
+    if (unchecked && gate.mode === 'strict') {
+      installedMalware = true;
     }
   }
 
@@ -625,6 +725,10 @@ interface ParsedArgs {
   readonly sandboxRead: readonly string[];
   /** `--sandbox-write`: more places the application itself writes. */
   readonly sandboxWrite: readonly string[];
+  /** `--sandbox-connect`: hosts the application itself reaches. */
+  readonly sandboxConnect: readonly string[];
+  /** `--sandbox-connect host=address`. */
+  readonly sandboxPins: Readonly<Record<string, string>>;
   /** `--advisories`: look the lockfile up in the malware advisories first. */
   readonly advisories: AdvisoryMode;
   /** `--advisories-url`: an OSV-compatible API other than osv.dev. */
@@ -650,6 +754,8 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
   const sandboxKeep: SandboxKeep[] = [];
   const sandboxRead: string[] = [];
   const sandboxWrite: string[] = [];
+  const sandboxConnect: string[] = [];
+  const sandboxPins: Record<string, string> = {};
   let advisories = advisoryModeFrom(process.env['DEPHAWK_ADVISORIES']);
   let advisoriesUrl = process.env['DEPHAWK_ADVISORIES_URL'] || undefined;
   const advisoriesPrivate: string[] = [];
@@ -774,6 +880,23 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
       args = args.slice(2);
       continue;
     }
+    if (flag === '--sandbox-connect') {
+      const list = parseConnectList((args[1] ?? '').split(','));
+      const empty = list.hosts.length === 0 && Object.keys(list.pins).length === 0;
+      if (empty || list.bad.length > 0 || (args[1] ?? '').startsWith('--')) {
+        process.stderr.write(
+          `dephawk: --sandbox-connect expects hosts with commas — api.example.com, *.example.com, or host=address${
+            list.bad.length > 0 ? ` (not a host: ${list.bad.join(', ')})` : ''
+          }\n`,
+        );
+        return null;
+      }
+      sandboxConnect.push(...list.hosts);
+      Object.assign(sandboxPins, list.pins);
+      sandbox = true;
+      args = args.slice(2);
+      continue;
+    }
     if (flag === '--advisories' || flag.startsWith('--advisories=')) {
       const value = flag === '--advisories' ? 'on' : flag.slice('--advisories='.length);
       if (value !== 'on' && value !== 'strict' && value !== 'off') {
@@ -837,6 +960,8 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
     sandboxKeep,
     sandboxRead,
     sandboxWrite,
+    sandboxConnect,
+    sandboxPins,
     advisories,
     advisoriesUrl,
     advisoriesPrivate,

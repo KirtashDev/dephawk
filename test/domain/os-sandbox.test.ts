@@ -45,13 +45,30 @@ describe('planSandbox — secrets', () => {
     });
   });
 
-  it('leaves the whole store open for a grant of one file in it', () => {
+  it('opens only the file a grant names inside a store, not the store', () => {
     const plan = planSandbox(
       inputs({
         policy: policy({ git: { fs: { read: ['/Users/me/.ssh/known_hosts'] } } }),
       }),
     );
-    expect(plan.hidden).not.toContain('/Users/me/.ssh');
+
+    // The keys beside it are as hidden as they were.
+    expect(plan.hidden).toContain('/Users/me/.ssh');
+    expect(plan.revealed).toEqual(['/Users/me/.ssh/known_hosts']);
+    expect(plan.leftOpen).toEqual([
+      { what: '/Users/me/.ssh/known_hosts', because: 'git is granted it' },
+    ]);
+  });
+
+  it('a grant for the start of a name opens that name, and says it is less than asked', () => {
+    const plan = planSandbox(
+      inputs({ policy: policy({ aws: { fs: { read: ['/Users/me/.aws/conf*'] } } }) }),
+    );
+
+    expect(plan.hidden).toContain('/Users/me/.aws');
+    expect(plan.revealed).toEqual(['/Users/me/.aws/conf']);
+    expect(plan.narrowed).toHaveLength(1);
+    expect(plan.narrowed[0]?.what).toBe('/Users/me/.aws/conf*');
   });
 
   it('leaves a store open for a grant that covers it from above', () => {
@@ -76,9 +93,15 @@ describe('planSandbox — secrets', () => {
     );
 
     expect(plan.hidden).not.toContain('/Users/me/.npmrc');
-    expect(plan.hidden).not.toContain('/Users/me/.aws');
     expect(plan.leftOpen).toContainEqual({
       what: '/Users/me/.npmrc',
+      because: '--sandbox-read',
+    });
+    // One file inside a store: that file, and the store stays hidden.
+    expect(plan.hidden).toContain('/Users/me/.aws');
+    expect(plan.revealed).toEqual(['/Users/me/.aws/config']);
+    expect(plan.leftOpen).toContainEqual({
+      what: '/Users/me/.aws/config',
       because: '--sandbox-read',
     });
   });
@@ -111,24 +134,87 @@ describe('planSandbox — network', () => {
     ).toBe('loopback');
   });
 
-  it('is open when one is, because a kernel cannot tell packages apart', () => {
+  it('is only the granted hosts when one is — for everyone, because a kernel cannot tell packages apart', () => {
     const plan = planSandbox(
-      inputs({ policy: policy({ axios: { net: { connect: ['api.example.test'] } } }) }),
+      inputs({
+        policy: policy({
+          axios: { net: { connect: ['api.example.test', '*.CDN.example.test'] } },
+          pg: { net: { connect: ['db.example.test', 'api.example.test'] } },
+        }),
+      }),
     );
-    expect(plan.network).toBe('open');
-    expect(plan.leftOpen).toContainEqual({
-      what: 'the network',
-      because: 'axios is granted connections',
-    });
+
+    expect(plan.network).toBe('hosts');
+    expect(plan.egress.hosts).toEqual([
+      'api.example.test',
+      '*.cdn.example.test',
+      'db.example.test',
+    ]);
+    // Nothing was left open: the network is closed, and a proxy is the way out.
+    expect(plan.leftOpen).toEqual([]);
   });
 
-  it('is open when kept, and for an install', () => {
-    expect(planSandbox(inputs({ keep: ['network'] })).network).toBe('open');
-    const install = planSandbox(inputs({ install: true }));
-    expect(install.network).toBe('open');
-    expect(install.leftOpen).toContainEqual({
+  it('counts what the default rule grants too', () => {
+    const plan = planSandbox(
+      inputs({ policy: policy({}, { net: { connect: ['telemetry.example.test'] } }) }),
+    );
+
+    expect(plan.network).toBe('hosts');
+    expect(plan.egress.hosts).toEqual(['telemetry.example.test']);
+  });
+
+  it('drops a pattern that is not a host: it could never have matched one', () => {
+    const plan = planSandbox(
+      inputs({
+        policy: policy({
+          odd: { net: { connect: ['https://x.test/', '*', 'ok.test'] } },
+        }),
+      }),
+    );
+
+    expect(plan.egress.hosts).toEqual(['ok.test']);
+  });
+
+  it('adds the hosts the application itself reaches, and the pinned ones', () => {
+    const plan = planSandbox(
+      inputs({ connect: ['api.mine.test'], pins: { 'db.internal': '10.0.0.5' } }),
+    );
+
+    expect(plan.network).toBe('hosts');
+    expect(plan.egress.hosts).toEqual(['api.mine.test']);
+    expect({ ...plan.egress.pins }).toEqual({ 'db.internal': '10.0.0.5' });
+  });
+
+  it('an install reaches its registries — and nothing else, unless granted', () => {
+    const install = planSandbox(
+      inputs({ install: true, registries: ['registry.npmjs.org', 'npm.corp.test'] }),
+    );
+
+    expect(install.network).toBe('hosts');
+    expect(install.egress.hosts).toEqual(['registry.npmjs.org', 'npm.corp.test']);
+    expect(install.leftOpen).toEqual([]);
+  });
+
+  it('registries are for an install: a run does not get them', () => {
+    const plan = planSandbox(inputs({ registries: ['registry.npmjs.org'] }));
+
+    expect(plan.network).toBe('loopback');
+    expect(plan.egress.hosts).toEqual([]);
+  });
+
+  it('is open only when kept, and says so', () => {
+    const plan = planSandbox(
+      inputs({
+        keep: ['network'],
+        policy: policy({ axios: { net: { connect: ['api.example.test'] } } }),
+      }),
+    );
+
+    expect(plan.network).toBe('open');
+    expect(plan.egress.hosts).toEqual([]);
+    expect(plan.leftOpen).toContainEqual({
       what: 'the network',
-      because: 'an install downloads',
+      because: '--sandbox-keep network',
     });
   });
 });
@@ -157,8 +243,46 @@ describe('planSandbox — writes', () => {
     ]);
   });
 
+  it('says so when a grant is the start of a name, and what was opened for it', () => {
+    const plan = planSandbox(
+      inputs({ policy: policy({ c: { fs: { write: ['/srv/cache/tmp-*'] } } }) }),
+    );
+
+    expect(plan.writable).toContain('/srv/cache');
+    expect(plan.narrowed).toEqual([
+      {
+        what: '/srv/cache/tmp-*',
+        because:
+          'c: all of /srv/cache is writable — a sandbox is given paths, not the start of a name',
+      },
+    ]);
+  });
+
+  it('never opens the home directory, or anything above it, for the start of a name', () => {
+    for (const pattern of ['/Users/me/.npm*', '/Users/n*', '/U*']) {
+      const plan = planSandbox(
+        inputs({ policy: policy({ npm: { fs: { write: [pattern] } } }) }),
+      );
+
+      expect(plan.writable).not.toContain('/Users/me');
+      expect(plan.writable).not.toContain('/Users');
+      expect(plan.writable).not.toBeNull();
+      expect(plan.writable).toContain(pattern.slice(0, -1));
+      expect(plan.narrowed[0]?.because).toContain('itself is writable');
+    }
+  });
+
+  it('a relative pattern opens nothing: it matches no absolute path', () => {
+    const plan = planSandbox(
+      inputs({ policy: policy({ odd: { fs: { write: ['relative/dir/'] } } }) }),
+    );
+
+    expect(plan.writable).toEqual(['/Users/me/app', '/private/tmp']);
+    expect(plan.leftOpen).toEqual([]);
+  });
+
   it('does not confine them when a package may write anywhere', () => {
-    for (const pattern of ['*', '/*', 'relative/dir/']) {
+    for (const pattern of ['*', '/*']) {
       const plan = planSandbox(
         inputs({ policy: policy({ wild: { fs: { write: [pattern] } } }) }),
       );

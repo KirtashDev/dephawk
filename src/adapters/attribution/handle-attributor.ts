@@ -16,6 +16,11 @@ import { handleOwner } from './handle-context.js';
  *
  * Not for the user's own code: when the application's frame is the one making
  * the call, it is the application's call, whoever imported the function.
+ * `fs-extra` re-exports the functions of `fs` it was handed; an application
+ * that calls `fse.readFileSync(path)` chose the path, and `fs-extra` — with no
+ * frame of its own on the stack — did nothing to answer for. (A dependency
+ * that wants the application to make a call for it has to get the application
+ * to do so, and then it is on the stack: that is the chain, not the handle.)
  */
 export class HandleAttributor implements Attributor {
   private readonly inner: Attributor;

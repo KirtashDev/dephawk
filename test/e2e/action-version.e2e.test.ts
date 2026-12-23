@@ -139,4 +139,13 @@ describe.skipIf(!onPosix)('e2e: the action passes `sandbox` through', () => {
     expect(commandLine('true')).toMatch(/ --sandbox( |$)/);
     expect(commandLine('network,writes')).toContain('--sandbox-keep network,writes');
   });
+
+  it('passes the hosts the command may reach, and nothing when there are none', () => {
+    const withHosts = /^\+ .*$/m.exec(
+      runAction('v1.2.3', { IN_SANDBOX_CONNECT: 'api.example.test,*.cdn.example.test' }),
+    )?.[0];
+
+    expect(withHosts).toContain('--sandbox-connect api.example.test,*.cdn.example.test');
+    expect(commandLine('true')).not.toContain('--sandbox-connect');
+  });
 });

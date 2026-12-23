@@ -7,6 +7,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **`--sandbox` goes by host: only what the policy grants leaves the machine.**
+  The OS sandbox used to have two positions for the network — closed, or open
+  as soon as one package was granted one host, and open for every install. It
+  now stays closed at the kernel, and dephawk runs a proxy outside the sandbox
+  that connects only to the hosts the policy's `net.connect` rules name, the
+  ones you add with the new `--sandbox-connect <hosts>`, and — for `guard` —
+  the registries (public, configured in `.npmrc` / `.yarnrc.yml` / the
+  environment, and named in the lockfile). `dephawk guard --sandbox npm ci` is
+  an install that can reach its registry and nothing else, whether the thing
+  asking is `fetch`, a raw socket, a native addon or a spawned `curl`.
+  JavaScript needs no proxy support: dephawk takes `net`, `tls`, `http`,
+  `https` and `fetch` connections to the proxy itself, on Node, Bun and Deno,
+  and the report still names the real host and the package. Other programs get
+  the standard proxy variables. The proxy decides on the name, connects to the
+  address it resolved, and refuses a granted name that resolves to a private
+  address unless it is pinned (`--sandbox-connect db.internal=10.0.0.5`). A
+  refusal is an `EPERM` that says which host and how to grant it, and the run
+  ends with what was reached and what was refused. The machine's own
+  `HTTPS_PROXY` is used as the way out when there is one. On the Action:
+  `sandbox-connect`. What it does not do — look inside TLS, carry UDP, resolve
+  names inside the sandbox — is in [`docs/hardening.md`](docs/hardening.md)
+  ([`docs/adr/0017`](docs/adr/0017-egress-by-host-under-the-sandbox.md)).
 - **Grants that cannot be borrowed: `authority: 'chain'` and `via`.** A policy
   that lets `execa` spawn used to let every dependency that calls `execa`
   spawn — the stack names the nearest package, and that one holds the grant.
@@ -38,11 +60,14 @@ dist/deno-preload.cjs` beside its `--import`: the monitor when the runtime is
   grants to no package is taken away by the kernel: credential stores are
   hidden (`~/.ssh`, `~/.aws`, `~/.npmrc`, keychains, browser profiles, AI
   assistants' directories, the `ssh-agent` and Docker sockets, the macOS
-  keychain service), the network is loopback only, and writes are confined to
-  the project and temporary directories. It holds in observe mode and against
-  what dephawk has no hook on — native code, a spawned `cat`, a symlink.
-  dephawk's policy file and baseline are read-only inside it. A grant opens the
-  matching store or the network, and the notice says which package did.
+  keychain service), the network is closed to what was not granted (next
+  entry), and writes are confined to the project and temporary directories. It
+  holds in observe mode and against what dephawk has no hook on — native code,
+  a spawned `cat`, a symlink. dephawk's policy file and baseline are read-only
+  inside it. A grant opens what it names and no more — `~/.ssh/known_hosts`
+  opens that file, not the keys beside it; `~/.npm*` makes `~/.npm` writable,
+  not the home directory — and the notice says which package did. On Linux the
+  sandbox has a process list of its own where the kernel allows one.
   `--sandbox-keep network,writes`, `--sandbox-read <path>` and
   `--sandbox-write <path>` open things for your own code. It never falls back:
   if the sandbox cannot be made, the command is not run. On the Action:
@@ -55,9 +80,12 @@ dist/deno-preload.cjs` beside its `--import`: the monitor when the runtime is
   listed, the command is not run. Afterwards, whatever the install added to the
   lockfile is looked up too. Off unless asked for, because it sends package
   names and versions to a third party; packages resolved from a private
-  registry, and any scope given to `--advisories-private`, are never sent.
-  `--advisories=strict` also stops when the feed cannot be reached;
-  `--advisories-url` asks a mirror. Reads npm, Yarn (classic and Berry), pnpm
+  registry — as the lockfile says, or, for pnpm and Bun which do not write it
+  down, as `.npmrc` / `.yarnrc.yml` say — and any scope given to
+  `--advisories-private`, are never sent. `--advisories=strict` also stops
+  when anything could not be checked: the feed unreachable, an answer that is
+  not in the feed's shape, a lockfile that is there and cannot be read, or
+  what the install added not looked up. `--advisories-url` asks a mirror. Reads npm, Yarn (classic and Berry), pnpm
   (v5–v9) and Bun text lockfiles. Exit code 3. On the Action: `advisories:
 true`. ([`docs/adr/0015`](docs/adr/0015-known-malware-before-the-install.md))
 - **`dephawk init` drafts `authority: 'chain'`**, and beside each grant the
@@ -90,6 +118,13 @@ true`. ([`docs/adr/0015`](docs/adr/0015-known-malware-before-the-install.md))
 
 ### Fixed
 
+- **A one-byte terminal escape, or text made to read backwards, in a report.**
+  What a dependency chooses — a path, a host, a command line — had C0 control
+  characters removed before it was printed or written to a drafted config. The
+  C1 controls (`\x9b` is a one-byte CSI where a terminal honours them), the
+  line and paragraph separators and the bidirectional overrides (which make
+  `evil\u202Egpj.exe` display as `evilexe.jpg`) went through. They are removed
+  too.
 - **A worker with its own `execArgv` did not start on a hardened run.** With
   `--harden-keep spawn`, the permission-model flags carried beside dephawk's
   `--import` were added to the worker's `execArgv` as if they were loaders —

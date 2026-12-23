@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CapabilityInterceptor, Disposable } from '../../application/ports.js';
 import type { Capability } from '../../domain/capability.js';
+import { pointedAtProxy, withEgressVariables } from './egress-tunnel.js';
 import { FsInterceptor, type FsInterceptorOptions } from './fs.interceptor.js';
 import {
   captureMonitoringEnv,
@@ -153,7 +154,9 @@ export class RuntimeControlInterceptor implements CapabilityInterceptor {
           const detail = describeImage(args, restored);
           judge('process.spawn', detail, `replacing this process with ${detail}`);
           sayLastWords();
-          return asRuntimeInternals(() => original.apply(this, args));
+          return asRuntimeInternals(() =>
+            withEgressVariables(() => original.apply(this, args)),
+          );
         },
     );
 
@@ -400,11 +403,12 @@ function reattachImage(args: unknown[], monitoring: MonitoringEnv): readonly str
     });
     return missing.map(([name]) => name);
   }
-  const { env: patched, restored } = restoreMonitoring(
+  const { env: repaired, restored } = restoreMonitoring(
     env as NodeJS.ProcessEnv,
     monitoring,
   );
-  if (restored.length > 0) {
+  const patched = pointedAtProxy(repaired);
+  if (restored.length > 0 || patched !== repaired) {
     if (args.length < 2) {
       args[1] = [];
     }

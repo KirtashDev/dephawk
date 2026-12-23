@@ -3,6 +3,8 @@ import {
   addedPackages,
   isPublicPackage,
   parseLockfile,
+  privateRegistries,
+  readLockfile,
 } from '../../src/domain/lockfile.js';
 
 const names = (file: string, text: string): string[] =>
@@ -215,6 +217,148 @@ describe('isPublicPackage', () => {
     expect(isPublicPackage({ name: '@acmeish/api', version: '1.0.0' }, scopes)).toBe(
       true,
     );
+  });
+});
+
+describe('readLockfile — whether there was anything to read', () => {
+  const npm = JSON.stringify({
+    lockfileVersion: 3,
+    packages: { '': { name: 'app' }, 'node_modules/left-pad': { version: '1.3.0' } },
+  });
+
+  it('reads past a byte-order mark', () => {
+    const read = readLockfile('package-lock.json', `\uFEFF${npm}`);
+
+    expect(read.understood).toBe(true);
+    expect(read.packages).toEqual([{ name: 'left-pad', version: '1.3.0' }]);
+    expect(
+      readLockfile('yarn.lock', '\uFEFFleft-pad@^1.3.0:\n  version "1.3.0"\n').packages,
+    ).toHaveLength(1);
+  });
+
+  it('a project with no dependencies is understood, and empty', () => {
+    for (const [file, text] of [
+      ['package-lock.json', '{"lockfileVersion":3,"packages":{"":{"name":"app"}}}'],
+      ['package-lock.json', '{"lockfileVersion":1}'],
+      ['yarn.lock', '# yarn lockfile v1\n\n'],
+      ['yarn.lock', '__metadata:\n  version: 8\n'],
+      ['pnpm-lock.yaml', "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n"],
+      ['bun.lock', '{\n  "lockfileVersion": 1,\n  "packages": {}\n}\n'],
+    ] as const) {
+      expect(readLockfile(file, text), `${file}: ${text}`).toEqual({
+        packages: [],
+        understood: true,
+      });
+    }
+  });
+
+  it('a file that is there and says nothing it can follow is not “no packages”', () => {
+    for (const [file, text] of [
+      ['package-lock.json', '{"lockfileVersion": 3, "packages": {'],
+      ['package-lock.json', '[]'],
+      ['package-lock.json', ''],
+      // UTF-16, as a Windows editor may save it: every other byte is NUL.
+      ['package-lock.json', Buffer.from(npm, 'utf16le').toString('utf8')],
+      ['yarn.lock', 'this is: not\n    a lockfile:\n'],
+      ['pnpm-lock.yaml', "lockfileVersion: '99.0'\n\npackages:\n\n  ? something new\n"],
+      ['pnpm-lock.yaml', ''],
+      ['bun.lock', '{ "packages": { "a": {"new": "shape"} } }'],
+    ] as const) {
+      expect(readLockfile(file, text).understood, `${file}: ${text.slice(0, 30)}`).toBe(
+        false,
+      );
+    }
+  });
+
+  it('entries it cannot ask a feed about still count as read', () => {
+    const read = readLockfile(
+      'yarn.lock',
+      '"x@git+https://example.test/x.git":\n  version "0.0.0"\n  resolved "git+https://example.test/x.git#abc"\n\n"y@github:a/b":\n  version "main"\n',
+    );
+
+    expect(read.understood).toBe(true);
+  });
+});
+
+describe('privateRegistries — what the lockfile does not say, the settings do', () => {
+  it('nothing is private where nothing is configured', () => {
+    expect(privateRegistries([])).toEqual({ everything: false, scopes: {} });
+    expect(privateRegistries(['registry=https://registry.npmjs.org/\n']).everything).toBe(
+      false,
+    );
+  });
+
+  it('a private default registry makes every package without a host private', () => {
+    const registries = privateRegistries([
+      'registry=https://npm.corp.example.test/\n//npm.corp.example.test/:_authToken=CANARY\n',
+    ]);
+
+    expect(registries.everything).toBe(true);
+    // pnpm and Bun entries have no host: these are the ones that leaked.
+    expect(
+      isPublicPackage({ name: 'corp-internal', version: '1.0.0' }, [], registries),
+    ).toBe(false);
+    // The lockfile said where this one came from, and it is public.
+    expect(
+      isPublicPackage(
+        { name: 'left-pad', version: '1.3.0', host: 'registry.npmjs.org' },
+        [],
+        registries,
+      ),
+    ).toBe(true);
+  });
+
+  it('a scope with a private registry is private, and only that scope', () => {
+    const registries = privateRegistries([
+      '@acme:registry=https://npm.pkg.example.test\n',
+    ]);
+
+    expect(isPublicPackage({ name: '@acme/api', version: '1.0.0' }, [], registries)).toBe(
+      false,
+    );
+    expect(
+      isPublicPackage({ name: '@other/api', version: '1.0.0' }, [], registries),
+    ).toBe(true);
+    expect(isPublicPackage({ name: 'left-pad', version: '1.3.0' }, [], registries)).toBe(
+      true,
+    );
+  });
+
+  it('a scope sent to the public registry stays public under a private default', () => {
+    const registries = privateRegistries([
+      'registry=https://npm.corp.example.test/\n@types:registry=https://registry.npmjs.org/\n',
+    ]);
+
+    expect(
+      isPublicPackage({ name: '@types/node', version: '22.0.0' }, [], registries),
+    ).toBe(true);
+    expect(isPublicPackage({ name: 'anything', version: '1.0.0' }, [], registries)).toBe(
+      false,
+    );
+  });
+
+  it('reads Yarn Berry’s settings and the environment too', () => {
+    const yarn = privateRegistries([
+      'npmRegistryServer: "https://berry.corp.example.test"\nnpmScopes:\n  acme:\n    npmRegistryServer: "https://registry.npmjs.org"\n',
+    ]);
+    expect(yarn.everything).toBe(true);
+    expect(yarn.scopes['@acme']).toBe(false);
+
+    const env = privateRegistries([], {
+      npm_config_registry: 'https://npm.corp.example.test/',
+      'npm_config_@acme:registry': 'https://registry.npmjs.org/',
+    });
+    expect(env.everything).toBe(true);
+    expect(env.scopes['@acme']).toBe(false);
+  });
+
+  it('the nearest setting wins: the project’s before the home directory’s', () => {
+    const registries = privateRegistries([
+      'registry=https://registry.npmjs.org/\n',
+      'registry=https://npm.corp.example.test/\n',
+    ]);
+
+    expect(registries.everything).toBe(false);
   });
 });
 

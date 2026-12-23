@@ -1,3 +1,4 @@
+import { hostPattern, type EgressRules } from './egress.js';
 import { pathMatches } from './path-glob.js';
 import type { PackagePolicy, Policy } from './policy.js';
 
@@ -40,10 +41,20 @@ export interface LeftOpen {
 }
 
 export interface SandboxPlan {
-  /** `loopback`: no connection leaves the machine. */
-  readonly network: 'open' | 'loopback';
+  /**
+   * `loopback`: no connection leaves the machine. `hosts`: none does either,
+   * except through dephawk's proxy, which reaches only {@link egress}.
+   */
+  readonly network: 'open' | 'loopback' | 'hosts';
+  /** What the proxy lets through when `network` is `hosts`. */
+  readonly egress: EgressRules;
   /** Paths nothing in the tree may read, write or connect to. */
   readonly hidden: readonly string[];
+  /**
+   * Paths *inside* a hidden store that stay readable: what a grant named
+   * there, and no more of the store than that.
+   */
+  readonly revealed: readonly string[];
   /** macOS: also refuse the service that hands out keychain items. */
   readonly keychain: boolean;
   /** The only places that may be written; `null` when writes are not confined. */
@@ -51,6 +62,8 @@ export interface SandboxPlan {
   /** Never writable, wherever they are: the policy file, the baseline. */
   readonly readOnly: readonly string[];
   readonly leftOpen: readonly LeftOpen[];
+  /** Grants the kernel could not be given exactly, and what it was given. */
+  readonly narrowed: readonly LeftOpen[];
 }
 
 export interface SandboxInputs {
@@ -73,6 +86,12 @@ export interface SandboxInputs {
   readonly readable?: readonly string[];
   /** `--sandbox-write`: more places the application itself writes. */
   readonly writable?: readonly string[];
+  /** `--sandbox-connect`: hosts the application itself reaches. */
+  readonly connect?: readonly string[];
+  /** `--sandbox-connect host=address`: hosts reached at a fixed address. */
+  readonly pins?: Readonly<Record<string, string>>;
+  /** The hosts an install downloads from (see `registryHosts`). */
+  readonly registries?: readonly string[];
   /** Files to hold read-only: dephawk's own policy file and baseline. */
   readonly protect?: readonly string[];
 }
@@ -96,6 +115,23 @@ export const SECRET_STORES: readonly string[] = [
   '.oci',
   '.config/doctl',
   '.config/op',
+  '.config/heroku',
+  '.config/netlify',
+  '.config/configstore',
+  '.config/.wrangler',
+  '.wrangler',
+  '.fly',
+  '.local/share/com.vercel.cli',
+  'Library/Application Support/com.vercel.cli',
+  'Library/Preferences/netlify',
+  '.cargo/credentials',
+  '.cargo/credentials.toml',
+  '.gem/credentials',
+  '.m2/settings.xml',
+  '.m2/settings-security.xml',
+  '.gradle/gradle.properties',
+  '.composer/auth.json',
+  '.config/composer/auth.json',
   // tokens in dotfiles
   '.npmrc',
   '.yarnrc.yml',
@@ -191,11 +227,6 @@ function inside(path: string, directory: string): boolean {
 const anchorOf = (pattern: string): string =>
   pattern.endsWith('*') ? pattern.slice(0, -1) : pattern;
 
-/** Whether a path pattern reaches `store`: covers it, or names something in it. */
-function touches(pattern: string, store: string): boolean {
-  return pathMatches(store, pattern) || inside(trimSlash(anchorOf(pattern)), store);
-}
-
 function everyRule(policy: Policy): [string, PackagePolicy][] {
   return [['every package', policy.default], ...Object.entries(policy.packages)];
 }
@@ -221,23 +252,56 @@ function socketStores(inputs: SandboxInputs): string[] {
   return stores;
 }
 
+/** `/a/b*`: a prefix of a *name*, which matches `/a/bc` as well as `/a/b`. */
+const isNamePrefix = (pattern: string): boolean =>
+  pattern.length > 1 && pattern.endsWith('*') && !pattern.endsWith('/*');
+
+interface WriteRoot {
+  /** The path to open, or `null` when the pattern names no place to open. */
+  readonly path: string | null;
+  /** The pattern matches everything: writes cannot be confined. */
+  readonly anywhere: boolean;
+  /** Said when what is opened is not exactly what the pattern covers. */
+  readonly note?: string;
+}
+
 /**
- * The directory a write pattern stands for, or `null` when it is no particular
- * place (`*`, a relative pattern): a sandbox needs a directory to open.
+ * What a write pattern asks the sandbox to open.
+ *
+ * A sandbox is given paths, and `/srv/cache/tmp-*` is the start of a name. The
+ * directory it is in is opened instead, and the notice says so — except when
+ * that directory is the home directory or above it: `~/.npm*` must never be
+ * the reason every dotfile in `~` became writable. There, only the name
+ * itself is opened.
  */
-function writeRoot(pattern: string): string | null {
+function writeRoot(pattern: string, home: string): WriteRoot {
+  if (pattern === '*' || pattern === '/*' || pattern === '/') {
+    return { path: null, anywhere: true };
+  }
   if (!pattern.startsWith('/')) {
-    return null;
+    // Matched against absolute paths, a relative pattern matches none.
+    return { path: null, anywhere: false };
   }
-  if (!pattern.endsWith('*')) {
-    return trimSlash(pattern);
+  const anchor = trimSlash(anchorOf(pattern));
+  if (anchor.length === 0 || anchor === '/') {
+    return { path: null, anywhere: true };
   }
-  const prefix = pattern.slice(0, -1);
-  // `/a/b/*` is the directory `/a/b`; `/a/b*` is everything beside `b`.
-  const directory = prefix.endsWith('/')
-    ? trimSlash(prefix)
-    : prefix.slice(0, prefix.lastIndexOf('/'));
-  return directory.length === 0 ? null : directory;
+  if (!isNamePrefix(pattern)) {
+    return { path: anchor, anywhere: false };
+  }
+  const directory = anchor.slice(0, anchor.lastIndexOf('/'));
+  if (directory.length === 0 || inside(trimSlash(home), directory)) {
+    return {
+      path: anchor,
+      anywhere: false,
+      note: `only ${anchor} itself is writable — opening ${directory.length === 0 ? '/' : directory} for it would open far more than was granted`,
+    };
+  }
+  return {
+    path: directory,
+    anywhere: false,
+    note: `all of ${directory} is writable — a sandbox is given paths, not the start of a name`,
+  };
 }
 
 /** What the sandbox should allow, given the policy and where things are. */
@@ -255,39 +319,101 @@ export function planSandbox(inputs: SandboxInputs): SandboxPlan {
     ...SECRET_STORES.map((store) => under(home, store)),
     ...socketStores(inputs),
   ];
+  const revealed = new Set<string>();
+  const narrowed: LeftOpen[] = [];
   for (const store of stores) {
-    const wanted = asked.find((path) => inside(path, store) || inside(store, path));
+    // Open whole: asked for, or covered by a grant.
+    const wanted = asked.find((path) => inside(store, path));
     const granted = rules.find(([, rule]) =>
-      (rule.fs?.read ?? []).some((pattern) => touches(pattern, store)),
+      (rule.fs?.read ?? []).some(
+        (pattern) =>
+          pathMatches(store, pattern) || trimSlash(anchorOf(pattern)) === store,
+      ),
     );
-    if (wanted === undefined && granted === undefined) {
-      hidden.push(store);
+    if (wanted !== undefined || granted !== undefined) {
+      leftOpen.push({
+        what: store,
+        because: wanted !== undefined ? '--sandbox-read' : `${granted![0]} is granted it`,
+      });
+      if (store === under(home, KEYCHAIN_STORE)) {
+        keychain = false;
+      }
       continue;
     }
-    leftOpen.push({
-      what: store,
-      because: wanted !== undefined ? '--sandbox-read' : `${granted![0]} is granted it`,
-    });
-    if (store === under(home, KEYCHAIN_STORE)) {
-      keychain = false;
+    hidden.push(store);
+    // Open in part: a grant that names something inside the store opens that,
+    // and leaves the rest of the store — the other keys, the other profile —
+    // as hidden as it was.
+    const reveal = (path: string, because: string): void => {
+      if (path !== store && inside(path, store) && !revealed.has(path)) {
+        revealed.add(path);
+        leftOpen.push({ what: path, because });
+      }
+    };
+    for (const path of asked) {
+      reveal(path, '--sandbox-read');
+    }
+    for (const [name, rule] of rules) {
+      for (const pattern of rule.fs?.read ?? []) {
+        const anchor = trimSlash(anchorOf(pattern));
+        if (anchor === store || !inside(anchor, store)) {
+          continue;
+        }
+        reveal(anchor, `${name} is granted it`);
+        if (isNamePrefix(pattern)) {
+          narrowed.push({
+            what: pattern,
+            because: `${name}: only ${anchor} itself is opened — a sandbox is given paths, not the start of a name`,
+          });
+        }
+      }
     }
   }
 
   // --- network -------------------------------------------------------------
+  // Closed, unless something is granted a connection — and then open only to
+  // the hosts that were granted, to everyone in the tree alike: the kernel
+  // cannot tell one package from another, so what it enforces is the union.
   let network: SandboxPlan['network'] = 'loopback';
-  const connects = rules.find(([, rule]) => (rule.net?.connect ?? []).length > 0);
+  const hosts = new Set<string>();
+  const pins: Record<string, string> = Object.create(null) as Record<string, string>;
   if (keep.includes('network')) {
     network = 'open';
     leftOpen.push({ what: 'the network', because: '--sandbox-keep network' });
-  } else if (connects !== undefined) {
-    network = 'open';
+  } else {
+    for (const [, rule] of rules) {
+      for (const pattern of rule.net?.connect ?? []) {
+        const host = hostPattern(pattern);
+        if (host !== null) {
+          hosts.add(host);
+        }
+      }
+    }
+    for (const pattern of inputs.connect ?? []) {
+      const host = hostPattern(pattern);
+      if (host !== null) {
+        hosts.add(host);
+      }
+    }
+    if (inputs.install === true) {
+      for (const host of inputs.registries ?? []) {
+        hosts.add(host);
+      }
+    }
+    for (const [name, address] of Object.entries(inputs.pins ?? {})) {
+      pins[name] = address;
+    }
+    if (hosts.size > 0 || Object.keys(pins).length > 0) {
+      network = 'hosts';
+    }
+  }
+  if (network === 'open' && inputs.platform === 'linux') {
+    // Hidden by path are the sockets that are files. With the network shared,
+    // the ones that are only names — the session bus, a keyring — still answer.
     leftOpen.push({
-      what: 'the network',
-      because: `${connects[0]} is granted connections`,
+      what: 'abstract unix sockets (the session bus, a keyring daemon)',
+      because: 'they are not files, and the network is shared',
     });
-  } else if (inputs.install === true) {
-    network = 'open';
-    leftOpen.push({ what: 'the network', because: 'an install downloads' });
   }
 
   // --- writes --------------------------------------------------------------
@@ -301,12 +427,15 @@ export function planSandbox(inputs: SandboxInputs): SandboxPlan {
       if (writable === null) {
         break;
       }
-      const root = writeRoot(pattern);
-      if (root === null || root === '/') {
+      const root = writeRoot(pattern, home);
+      if (root.anywhere) {
         writable = null;
         leftOpen.push({ what: 'writes', because: `${name} is granted writes anywhere` });
-      } else {
-        writable.push(root);
+      } else if (root.path !== null) {
+        writable.push(root.path);
+        if (root.note !== undefined) {
+          narrowed.push({ what: pattern, because: `${name}: ${root.note}` });
+        }
       }
     }
   }
@@ -326,10 +455,13 @@ export function planSandbox(inputs: SandboxInputs): SandboxPlan {
 
   return {
     network,
+    egress: { hosts: [...hosts], pins },
     hidden,
+    revealed: [...revealed],
     keychain,
     writable,
     readOnly: [...new Set((inputs.protect ?? []).map(trimSlash))],
     leftOpen,
+    narrowed,
   };
 }

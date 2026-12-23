@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   bubblewrapArgs,
+  bubblewrapCommand,
   type PathKind,
 } from '../../../src/adapters/sandbox/bubblewrap.js';
 import {
@@ -12,11 +13,14 @@ import type { SandboxPlan } from '../../../src/domain/os-sandbox.js';
 
 const plan = (over: Partial<SandboxPlan> = {}): SandboxPlan => ({
   network: 'loopback',
+  egress: { hosts: [], pins: {} },
   hidden: ['/Users/me/.ssh', '/Users/me/.npmrc'],
+  revealed: [],
   keychain: true,
   writable: ['/Users/me/app', '/private/tmp'],
   readOnly: ['/Users/me/app/dephawk.config.js'],
   leftOpen: [],
+  narrowed: [],
   ...over,
 });
 
@@ -77,6 +81,106 @@ describe('seatbeltProfile', () => {
     expect(command).toBe('/usr/bin/sandbox-exec');
     expect(args[0]).toBe('-p');
     expect(args.slice(2)).toEqual(['--', 'npm', 'test', '--', '-p']);
+  });
+});
+
+describe('what a grant names inside a hidden store', () => {
+  const partly = plan({ revealed: ['/Users/me/.ssh/known_hosts'] });
+
+  it('macOS: is allowed after the store is denied, because the last rule wins', () => {
+    const lines = seatbeltProfile(partly).trim().split('\n');
+    const denied = lines.findIndex((line) => line.includes('(subpath "/Users/me/.ssh")'));
+    const allowed = lines.indexOf(
+      '(allow file-read* (subpath "/Users/me/.ssh/known_hosts"))',
+    );
+
+    expect(denied).toBeGreaterThan(-1);
+    expect(allowed).toBeGreaterThan(denied);
+    // Readable, and no more than that.
+    expect(lines.join('\n')).not.toContain('(allow file-write* (subpath "/Users/me/.ssh');
+  });
+
+  it('Linux: is mounted back, read-only, over the empty directory', () => {
+    const args = bubblewrapArgs(partly, {
+      kindOf: (path) =>
+        path.endsWith('known_hosts') || path.endsWith('.npmrc') ? 'file' : 'directory',
+    });
+    const emptied = args.findIndex(
+      (arg, index) => arg === '--tmpfs' && args[index + 1] === '/Users/me/.ssh',
+    );
+    const back = args.findIndex(
+      (arg, index) =>
+        arg === '--ro-bind' &&
+        args[index + 1] === '/Users/me/.ssh/known_hosts' &&
+        args[index + 2] === '/Users/me/.ssh/known_hosts',
+    );
+
+    expect(emptied).toBeGreaterThan(-1);
+    expect(back).toBeGreaterThan(emptied);
+  });
+
+  it('Linux: is not mounted when it is not there', () => {
+    const args = bubblewrapArgs(partly, {
+      kindOf: (path) => (path.endsWith('known_hosts') ? 'missing' : 'directory'),
+    });
+
+    expect(args.join(' ')).not.toContain('known_hosts');
+  });
+});
+
+describe('a process namespace of its own', () => {
+  it('is asked for only where the kernel gives one', () => {
+    const withOne = bubblewrapArgs(plan(), {
+      kindOf: () => 'directory',
+      processNamespace: true,
+    });
+    const without = bubblewrapArgs(plan(), { kindOf: () => 'directory' });
+
+    expect(withOne).toContain('--unshare-pid');
+    // A /proc of the sandbox's own, mounted after the root it sits on.
+    expect(withOne.indexOf('--proc')).toBeGreaterThan(withOne.indexOf('--ro-bind'));
+    expect(withOne[withOne.indexOf('--proc') + 1]).toBe('/proc');
+    expect(without).not.toContain('--unshare-pid');
+    expect(without).not.toContain('--proc');
+  });
+});
+
+describe('a plan that lets hosts through', () => {
+  const hosts = plan({
+    network: 'hosts',
+    egress: { hosts: ['api.example.test'], pins: {} },
+  });
+
+  it('is closed to the kernel exactly as loopback is: the proxy tells hosts apart', () => {
+    expect(seatbeltProfile(hosts)).toBe(seatbeltProfile(plan()));
+    expect(bubblewrapArgs(hosts, { kindOf: () => 'directory' })).toEqual(
+      bubblewrapArgs(plan(), { kindOf: () => 'directory' }),
+    );
+    expect(bubblewrapArgs(hosts, { kindOf: () => 'directory' })).toContain(
+      '--unshare-net',
+    );
+  });
+
+  it('on Linux, runs the bridge inside the sandbox, in front of the command', () => {
+    const { args } = bubblewrapCommand(hosts, 'npm', ['ci'], {
+      kindOf: () => 'missing',
+      inner: [
+        '/usr/bin/node',
+        '/opt/dephawk/egress-bridge.js',
+        '/tmp/x/proxy.sock',
+        '--',
+      ],
+    });
+
+    expect(args.slice(args.indexOf('--'))).toEqual([
+      '--',
+      '/usr/bin/node',
+      '/opt/dephawk/egress-bridge.js',
+      '/tmp/x/proxy.sock',
+      '--',
+      'npm',
+      'ci',
+    ]);
   });
 });
 

@@ -82,9 +82,16 @@ export function redactSecrets(text: string): string {
   return redacted;
 }
 
-/** C0 control characters (NUL-US incl. TAB/LF/CR/ESC) and DEL. */
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHARS = /[\x00-\x1f\x7f]/g;
+/**
+ * What can move a cursor, start an escape sequence or reorder what is read:
+ * C0 controls (NUL–US, TAB/LF/CR/ESC among them) and DEL; the C1 controls —
+ * `\x9b` is a one-byte CSI to a terminal that honours them; the line and
+ * paragraph separators; and the bidirectional controls that make a name read
+ * as another one.
+ */
+const CONTROL_CHARS =
+  // eslint-disable-next-line no-control-regex
+  /[\x00-\x1f\x7f-\x9f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 /**
  * Replace every control character (including ESC, CR and LF) with a space.
