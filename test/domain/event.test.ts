@@ -55,3 +55,37 @@ describe('createEvent — control characters are stripped', () => {
     expect(event.reason).toBe('blocked [2K line');
   });
 });
+
+describe('createEvent — repeated details', () => {
+  it('redacts a secret every time, however often the detail repeats', () => {
+    const detail =
+      'curl -H "Authorization: Bearer abcdefghijklmnop1234" https://x.example';
+    for (let i = 0; i < 5; i++) {
+      const event = createEvent({ ...base, capability: 'process.spawn', detail });
+      expect(event.detail).not.toContain('abcdefghijklmnop1234');
+      expect(event.detail).toContain('Bearer ***');
+    }
+  });
+
+  it('returns a clean detail unchanged on the first and on later calls', () => {
+    const detail = '/home/alice/project/README.md';
+    expect(createEvent({ ...base, detail }).detail).toBe(detail);
+    expect(createEvent({ ...base, detail }).detail).toBe(detail);
+  });
+
+  it('still strips control characters from a detail seen before', () => {
+    const clean = '/tmp/a';
+    createEvent({ ...base, detail: clean });
+    expect(createEvent({ ...base, detail: '/tmp/a\u001b[2K' }).detail).toBe('/tmp/a [2K');
+  });
+
+  it('stays correct past the size of its memory', () => {
+    for (let i = 0; i < 1200; i++) {
+      expect(createEvent({ ...base, detail: `/tmp/file-${i}` }).detail).toBe(
+        `/tmp/file-${i}`,
+      );
+    }
+    const secret = createEvent({ ...base, detail: 'NPM_TOKEN=abcdef0123456789' });
+    expect(secret.detail).toBe('NPM_TOKEN=***');
+  });
+});

@@ -10,6 +10,7 @@ import {
   restorer,
   type AnyFn,
   type RecordFn,
+  noteSurface,
 } from './support.js';
 
 /** What the Bun interceptor can be told. */
@@ -67,7 +68,9 @@ export class BunInterceptor implements CapabilityInterceptor {
         return;
       }
       try {
-        bun[key] = wrap(original as AnyFn);
+        const wrapped = wrap(original as AnyFn);
+        bun[key] = wrapped;
+        restores.push(noteSurface(`Bun.${key}`, () => bun[key] === wrapped));
         restores.push(() => {
           bun[key] = original;
         });

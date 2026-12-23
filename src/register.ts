@@ -4,6 +4,7 @@ import { JsonlSink } from './adapters/sink/jsonl-sink.js';
 import { ConsoleReporter } from './adapters/reporting/console-reporter.js';
 import { HtmlReporter } from './adapters/reporting/html-reporter.js';
 import { FRAMES_ELIDED } from './adapters/interceptors/support.js';
+import type { Monitor } from './application/monitor.js';
 
 /**
  * The `--import dephawk/register` entrypoint.
@@ -133,35 +134,63 @@ function installStandaloneMode(
     reporters: [consoleReporter, new HtmlReporter()],
   });
   monitor.start();
+  requireFullCoverage(monitor, policy.mode);
 
-  let finished = false;
-  const finish = async (): Promise<void> => {
-    if (finished) {
-      return;
+  // How many events the last report covered, or -1 before any report. Every
+  // handler below is a listener on `process`, and `process.listeners('exit')`
+  // hands a listener to anyone who asks — so each of them must be safe for a
+  // dependency to call early, by hand, as often as it likes. Two things follow.
+  //
+  // They never uninstall the interceptors. They used to (`monitor.stop()`
+  // ahead of the report), which made the exit listener an off switch: invoke it
+  // and every built-in went back to its original for the rest of the run, under
+  // `--enforce` too. There is nothing to restore at exit anyway — the process
+  // is ending.
+  //
+  // And they report again whenever there is something the last report did not
+  // cover, rather than latching "done". A latch let the same early call spend
+  // the one report on an empty run and silence the real one.
+  let reported = -1;
+  let draining: Promise<void> | undefined;
+
+  const drain = (): Promise<void> => {
+    if (draining !== undefined) {
+      return draining;
     }
-    finished = true;
-    monitor.stop();
-    await monitor.report();
+    if (monitor.snapshot().length === reported) {
+      return Promise.resolve();
+    }
+    reported = monitor.snapshot().length;
+    draining = monitor
+      .report()
+      .catch(() => {
+        /* the HTML file is best-effort; the console report already ran */
+      })
+      .finally(() => {
+        draining = undefined;
+      });
+    return draining;
   };
 
   const onBeforeExit = (): void => {
-    void finish();
+    void drain();
   };
   // Synchronous fallback for `process.exit()` / uncaught crash, which skip
   // `beforeExit`. Only the sync console reporter can run here; never throw.
   const onExit = (): void => {
-    if (finished) {
+    const events = monitor.snapshot();
+    if (events.length === reported) {
       return;
     }
-    finished = true;
+    reported = events.length;
     try {
-      consoleReporter.report(monitor.snapshot());
+      consoleReporter.report(events);
     } catch {
       /* an exit handler must not throw */
     }
   };
   const onSignal = (code: number): void => {
-    void finish().finally(() => process.exit(code));
+    void drain().finally(() => process.exit(code));
   };
   const onSigint = (): void => onSignal(130);
   const onSigterm = (): void => onSignal(143);
@@ -188,8 +217,9 @@ function installStandaloneMode(
 /**
  * Re-assert dephawk's own exit-family listeners after any
  * `removeAllListeners`/`removeListener`/`off` on `process`, so a dependency
- * cannot strip the report before exiting. The re-add is idempotent (the handlers
- * guard themselves with `finished`), so a normal teardown is unaffected.
+ * cannot strip the report before exiting. The re-add is idempotent (each handler
+ * reports only what the last report did not cover), so a normal teardown is
+ * unaffected.
  */
 function hardenExitListeners(
   guarded: ReadonlyArray<readonly [string, (...args: unknown[]) => void]>,
@@ -254,11 +284,46 @@ function installGuardMode(
     registerUrl: REGISTER_URL,
   });
   monitor.start();
+  requireFullCoverage(monitor, policy.mode);
 
-  // `stop()` only restores the built-ins; the record is already on disk. Kept
-  // so a clean exit tears the interceptors down, but nothing depends on it
-  // running for the events to survive.
-  process.on('exit', () => monitor.stop());
+  // No `exit` listener that tears the interceptors down. The record is already
+  // on disk, the process is ending, and a listener on `process` is reachable by
+  // every dependency through `process.listeners('exit')` — one that calls
+  // `monitor.stop()` is an off switch for the whole monitor.
   process.once('SIGINT', () => process.exit(130));
   process.once('SIGTERM', () => process.exit(143));
+}
+
+/**
+ * Say so when an interceptor failed to install, and refuse to go on under
+ * `--enforce`.
+ *
+ * {@link Monitor.start} installs each interceptor on its own and carries on past
+ * one that throws, so a single missing built-in no longer takes every other
+ * hook down with it. What that leaves is a monitor with a hole in it, and the
+ * two modes want opposite things from one: observe is a recording, and a
+ * recording with a known gap is still worth having; enforce is a promise that
+ * what policy denies does not happen, and a promise with a silent gap is worse
+ * than a failed start.
+ */
+function requireFullCoverage(
+  monitor: Monitor,
+  mode: ReturnType<typeof resolveEnvPolicy>['mode'],
+): void {
+  const failed = monitor.health().filter((entry) => !entry.installed);
+  if (failed.length === 0) {
+    return;
+  }
+  const detail = failed
+    .map((entry) => `${entry.name} (${entry.error ?? 'unknown error'})`)
+    .join(', ');
+  if (mode === 'enforce') {
+    throw new Error(
+      `dephawk: refusing to enforce with partial coverage — failed to install: ${detail}`,
+    );
+  }
+  process.stderr.write(
+    `dephawk: coverage is degraded — failed to install: ${detail}. ` +
+      'Everything else is still monitored.\n',
+  );
 }

@@ -1,4 +1,4 @@
-import type { Decision, InterceptedCall } from '../../application/ports.js';
+import type { Decision, InterceptedCall, SurfaceState } from '../../application/ports.js';
 import type { Capability } from '../../domain/capability.js';
 import { redactSecrets } from '../../domain/redact.js';
 
@@ -43,8 +43,19 @@ const nodeRequire = getBuiltinModule!('node:module').createRequire(import.meta.u
  * facade built, snapshotting the functions dephawk has already replaced.
  */
 export function loadBuiltin<T = unknown>(id: string): T {
-  return nodeRequire(id) as T;
+  const loaded = nodeRequire(id) as T;
+  if ((typeof loaded === 'object' && loaded !== null) || typeof loaded === 'function') {
+    builtinNames.set(loaded as object, id);
+  }
+  return loaded;
 }
+
+/**
+ * Every built-in dephawk has loaded, by module object — so a patched member can
+ * be named (`node:fs.readFileSync`) from nothing but the object it sits on. See
+ * {@link surfaceLabel}.
+ */
+const builtinNames = new Map<object, string>();
 
 /** The record callback interceptors are wired to. */
 export type RecordFn = (call: InterceptedCall) => Decision;
@@ -421,6 +432,7 @@ export function patchMethod<T extends Record<string, any>>(
 ): (() => void) | null {
   const original = target[key];
   if (typeof original !== 'function') {
+    noteAbsent(target, key);
     return null;
   }
   const wrapped = wrap(original as AnyFn);
@@ -432,7 +444,21 @@ export function patchMethod<T extends Record<string, any>>(
     configurable: true,
     enumerable: Object.prototype.propertyIsEnumerable.call(target, key),
   });
+  const entry: PatchEntry = {
+    owner: currentOwner,
+    id: surfaceLabel(target, key),
+    target,
+    key,
+    wrapped,
+  };
+  patches.push(entry);
   return () => {
+    // Forgotten on restore, so repeated install/dispose cycles do not grow the
+    // registry or keep a disposed target alive.
+    const index = patches.indexOf(entry);
+    if (index !== -1) {
+      patches.splice(index, 1);
+    }
     Object.defineProperty(target, key, {
       value: original,
       writable: true,
@@ -440,6 +466,225 @@ export function patchMethod<T extends Record<string, any>>(
       enumerable: Object.prototype.propertyIsEnumerable.call(target, key),
     });
   };
+}
+
+/**
+ * One member dephawk replaced, and enough to check later that it is still the
+ * one in place. Deliberately holds the *wrapper*, never the original: the
+ * registry is module state a dependency must not be able to turn into a handle
+ * on the unpatched built-in, and nothing here needs it — the restore closure
+ * keeps its own reference, and that closure is handed only to the Monitor.
+ */
+interface PatchEntry {
+  readonly owner: string | null;
+  readonly id: string;
+  readonly target: Record<string, unknown>;
+  readonly key: string;
+  readonly wrapped: AnyFn;
+}
+
+/** A member an interceptor wanted and this runtime does not have. */
+interface AbsentEntry {
+  readonly owner: string | null;
+  readonly id: string;
+}
+
+/**
+ * A hook that does not go through {@link patchMethod} — a proxy over
+ * `process.env`, a replaced class, a reassigned global — with its own test for
+ * whether it is still the thing in place.
+ */
+interface CustomEntry {
+  readonly owner: string | null;
+  readonly id: string;
+  readonly inPlace: () => boolean;
+}
+
+const customs: CustomEntry[] = [];
+
+/**
+ * Declare a hook installed some other way than {@link patchMethod}, so it still
+ * shows up in the interceptor's surfaces. Returns the function that forgets it,
+ * to be run on dispose alongside the restore.
+ */
+export function noteSurface(id: string, inPlace: () => boolean): () => void {
+  const entry: CustomEntry = { owner: currentOwner, id, inPlace };
+  customs.push(entry);
+  return () => {
+    const index = customs.indexOf(entry);
+    if (index !== -1) {
+      customs.splice(index, 1);
+    }
+  };
+}
+
+const patches: PatchEntry[] = [];
+/** Keyed by `owner\0id`, so reinstalling does not list the same gap twice. */
+const absences = new Map<string, AbsentEntry>();
+
+/** The interceptor whose `install` is running, so its patches can be told apart. */
+let currentOwner: string | null = null;
+
+/**
+ * Run an interceptor's `install` with its patches recorded under `owner`.
+ *
+ * `install` is synchronous everywhere, so a module-level slot is enough and
+ * costs nothing on the hot path — it is read only inside {@link patchMethod},
+ * which runs at install time. Nested calls restore the outer owner.
+ */
+export function withOwner<T>(owner: string, fn: () => T): T {
+  const previous = currentOwner;
+  currentOwner = owner;
+  try {
+    return fn();
+  } finally {
+    currentOwner = previous;
+  }
+}
+
+function noteAbsent(target: Record<string, unknown>, key: string): void {
+  if (currentOwner === null) {
+    return; // nobody to report it for
+  }
+  const id = surfaceLabel(target, key);
+  absences.set(`${currentOwner}\0${id}`, { owner: currentOwner, id });
+}
+
+/**
+ * Where each of `owner`'s surfaces stands right now.
+ *
+ * - `installed` — dephawk's wrapper is the function on the built-in.
+ * - `displaced` — something else has been written over it since. That is
+ *   usually another instrumenting library wrapping on top (`graceful-fs`, an APM
+ *   agent), in which case the call still reaches dephawk's wrapper underneath;
+ *   it is reported as a fact, not as an attack, because the two cannot be told
+ *   apart from here.
+ * - `absent`    — this runtime has no such member, so there was nothing to
+ *   patch. The honest answer to "does dephawk watch X on Bun?".
+ *
+ * Read through the property descriptor, so a getter planted on the built-in is
+ * not invoked by the check.
+ */
+export function surfacesOf(owner: string): SurfaceState[] {
+  const states: SurfaceState[] = [];
+  for (const entry of patches) {
+    if (entry.owner !== owner) {
+      continue;
+    }
+    let current: unknown;
+    try {
+      current = Object.getOwnPropertyDescriptor(entry.target, entry.key)?.value;
+    } catch {
+      current = undefined; // a revoked proxy or hostile trap — counts as displaced
+    }
+    // A second dephawk wrapper over the first (two interceptors, or two class
+    // prototypes that turn out to be one object on this runtime) still chains to
+    // this one, so it is not a displacement.
+    const inPlace =
+      current === entry.wrapped ||
+      (typeof current === 'function' && wrappers.has(current as AnyFn));
+    states.push({ id: entry.id, state: inPlace ? 'installed' : 'displaced' });
+  }
+  for (const entry of customs) {
+    if (entry.owner !== owner) {
+      continue;
+    }
+    let inPlace = false;
+    try {
+      inPlace = entry.inPlace();
+    } catch {
+      inPlace = false;
+    }
+    states.push({ id: entry.id, state: inPlace ? 'installed' : 'displaced' });
+  }
+  for (const entry of absences.values()) {
+    if (entry.owner === owner) {
+      states.push({ id: entry.id, state: 'absent' });
+    }
+  }
+  return states;
+}
+
+/** Testing seam: forget every recorded surface. */
+export function resetSurfaces(): void {
+  patches.length = 0;
+  customs.length = 0;
+  absences.clear();
+}
+
+const targetLabels = new WeakMap<object, string>();
+
+/**
+ * A stable, readable name for a patched member: `node:fs.readFileSync`,
+ * `node:net.Socket.prototype.connect`, `globalThis.fetch`.
+ *
+ * Derived from the object alone, so the nineteen interceptors did not each have
+ * to learn to name what they patch. A built-in module is known by identity;
+ * anything else is looked for one level inside the built-ins dephawk has loaded
+ * (`fs.promises`, a class, a class's prototype). Only *data* properties are
+ * inspected — several built-ins hang deprecation warnings on getters, and a
+ * label is not worth printing one.
+ */
+function surfaceLabel(target: object, key: string): string {
+  let label = targetLabels.get(target);
+  if (label === undefined) {
+    label = describeTarget(target);
+    targetLabels.set(target, label);
+  }
+  return `${label}.${key}`;
+}
+
+function describeTarget(target: object): string {
+  if (target === globalThis) {
+    return 'globalThis';
+  }
+  if (target === process) {
+    return 'process';
+  }
+  const direct = builtinNames.get(target);
+  if (direct !== undefined) {
+    return direct;
+  }
+  for (const [mod, id] of builtinNames) {
+    let names: string[];
+    try {
+      names = Object.getOwnPropertyNames(mod);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      let value: unknown;
+      try {
+        const descriptor = Object.getOwnPropertyDescriptor(mod, name);
+        if (descriptor === undefined) {
+          continue;
+        }
+        // `fs.promises` is an accessor; Node's own getter there is safe to read.
+        value =
+          'value' in descriptor
+            ? descriptor.value
+            : name === 'promises'
+              ? (mod as Record<string, unknown>)[name]
+              : undefined;
+      } catch {
+        continue;
+      }
+      if (value === target) {
+        return `${id}.${name}`;
+      }
+      if (
+        typeof value === 'function' &&
+        (value as { prototype?: unknown }).prototype === target
+      ) {
+        return `${id}.${name}.prototype`;
+      }
+    }
+  }
+  const ctor = (target as { constructor?: { name?: unknown } }).constructor;
+  if (typeof ctor === 'function' && typeof ctor.name === 'string' && ctor.name !== '') {
+    return ctor.name === 'Object' ? 'object' : `${ctor.name}.prototype`;
+  }
+  return 'object';
 }
 
 /**
