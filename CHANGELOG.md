@@ -5,14 +5,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-The next interceptor generation, in two steps so far: the contract every later
-layer builds on with a way to measure what each one costs
-([`docs/adr/0008`](docs/adr/0008-interceptor-surfaces-and-teardown.md)), and
-the first thing built on it — dephawk now reads what is being sent, and says
-which secret left and where it went
-([`docs/adr/0009`](docs/adr/0009-secret-fingerprints-and-flows.md)), from the
-native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
-([`docs/adr/0010`](docs/adr/0010-sinks-below-and-above-the-socket.md)).
+## [0.16.0] — 2026-12-23
+
+The next interceptor generation. A contract every layer builds on, with a way
+to measure what each one costs
+([`docs/adr/0008`](docs/adr/0008-interceptor-surfaces-and-teardown.md)).
+dephawk now reads what is being sent, and says which secret left and where it
+went ([`docs/adr/0009`](docs/adr/0009-secret-fingerprints-and-flows.md)), from
+the native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
+([`docs/adr/0010`](docs/adr/0010-sinks-below-and-above-the-socket.md)). It
+watches the process acting on itself
+([`docs/adr/0011`](docs/adr/0011-the-process-acting-on-itself.md)), follows
+functions made from a built-in
+([`docs/adr/0012`](docs/adr/0012-functions-with-no-author.md)), and can put
+the runtime's own permission system under the policy with `--harden`
+([`docs/adr/0013`](docs/adr/0013-a-runtime-ceiling-under-the-policy.md)). And
+every known way around it is now a test, per runtime, with the gaps that remain
+declared ([`docs/red-team.md`](docs/red-team.md)).
 
 ### Security
 
