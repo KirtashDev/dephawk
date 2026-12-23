@@ -1,21 +1,48 @@
 # Contributing to dephawk
 
-dephawk is written and maintained by one person — [Alberto
-(KirtashDev)](https://github.com/KirtashDev). There is no team and no support
-rota behind it, which is worth knowing before you spend an evening on a change:
-I answer when I can, not on a schedule.
+dephawk is open source so that it can be more than one person's view of the
+problem. It was started and is maintained by [Alberto
+(KirtashDev)](https://github.com/KirtashDev), and it is meant to be built with
+whoever wants to take part: users, people who break things for a living, people
+who know a runtime or an operating system better than I do.
 
-That said, the door is open, and two things are genuinely valuable:
+One honest note on pace: there is no team and no support rota yet, so I answer
+when I can, not on a schedule. Every issue and pull request does get read.
 
-- **Security reports.** A tool that tells you to distrust your dependencies has
-  to be checkable itself. If you find a way past dephawk, that is the most
-  useful thing you can send — see [`SECURITY.md`](./SECURITY.md) for how to
-  report it privately.
-- **Real-world attack samples.** A fixture reproducing something a published
-  package actually did is worth more than a feature request.
+## Where to start
 
-For anything larger than a bug fix, open an issue before writing code, so
-neither of us discovers a disagreement about the design at review time.
+You do not need to know the codebase for the first three.
+
+- **Run it on a real project and say what was noisy or wrong.**
+  `npx dephawk run npm test`, then open
+  [an issue](https://github.com/KirtashDev/dephawk/issues/new/choose) with the
+  rows that should not be there. This is the thing one maintainer can least do
+  alone, and it decides what gets fixed next.
+- **Try a setup that has never been tried.** `guard --enforce` has been run
+  against real npm and pnpm, and never against **yarn**. CI runs on Linux only:
+  **Windows** and **macOS** results are worth an issue, pass or fail.
+  Global installs (`npm install -g`) under `--enforce` are not covered.
+- **Send a real-world attack.** A description of what a published package
+  actually did — which API, which path, which host — is worth more than a
+  feature request. There is an issue template for it.
+- **Find a way past it.** The [red-team matrix](docs/red-team.md) is 66 attempts
+  with their outcome. A 67th that holds is a test; one that does not is a
+  security report — see [`SECURITY.md`](./SECURITY.md) for how to send it
+  privately. Either way it ends up in the matrix with your name on the commit.
+- **Close a declared gap.** They are listed, with the reason each is open:
+  `Deno.*` is not hooked and Deno workers are not reached
+  ([red team, "The declared gaps"](docs/red-team.md#the-declared-gaps)),
+  Windows has no OS sandbox, the egress proxy does not carry UDP
+  ([`docs/comparison.md`](docs/comparison.md)).
+- **Write code.** Issues labelled
+  [`good first issue`](https://github.com/KirtashDev/dephawk/labels/good%20first%20issue)
+  and [`help wanted`](https://github.com/KirtashDev/dephawk/labels/help%20wanted)
+  are scoped to be picked up without asking first. For anything larger than a
+  bug fix, open an issue before writing code, so neither of us discovers a
+  disagreement about the design at review time.
+
+Design decisions are written down as they are made, in
+[`docs/adr/`](docs/adr/): if you disagree with one, that is a good issue too.
 
 If dephawk saved you an incident, you can also [buy me a
 coffee](https://buymeacoffee.com/kirtashDev). Entirely optional, and it buys no

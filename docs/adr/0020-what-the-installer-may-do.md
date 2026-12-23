@@ -63,6 +63,10 @@ default. dephawk's own files stay refused to everyone.
 `--strict-installer` leaves the profile out of the policy: the package manager
 is judged by the policy alone, as before this change.
 
+The same holds under `dephawk run` when the command is a package manager
+(`npm test`): before this, `run --enforce npm test` stopped npm before a test
+had run.
+
 ## Consequences
 
 - `dephawk guard --enforce npm install`, `npm ci`, `npm install <pkg>`,

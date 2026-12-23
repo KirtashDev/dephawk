@@ -64,6 +64,17 @@ always have every call. `dephawk run` is unchanged, and so is any `guard`
 whose command is not one of those four — `sh -c "npm ci"`, a `make` target,
 Bun (which is not JavaScript and records nothing of its own).
 
+## Later: `run`, when the command is a package manager
+
+`dephawk run npm test` had the same report: npm's own rows above whatever the
+tests' dependencies did. The same two tests now apply under `run` whenever the
+command resolves to a package manager, with one addition that `guard` does not
+have — the package manager starting **one of the project's own scripts, word
+for word** (`sh -c <script>`, as `package.json` had them before the run, with
+any arguments passed on after it) is set apart too. Under `run` that spawn is
+the thing that was asked for; under `guard` every script an install starts is
+worth a row, so `guard` is given no list of scripts.
+
 ## Consequences
 
 - The same install reports **seven rows, all the dependency's, plus the row
