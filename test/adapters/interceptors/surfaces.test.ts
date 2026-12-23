@@ -119,10 +119,12 @@ describe('surface registry', () => {
       expect(ids('net')).toContain('globalThis.fetch');
       expect(ids('env')).toContain('process.env');
       expect(ids('worker')).toContain('node:worker_threads.Worker');
-      // Every interceptor that hooks anything on this runtime says so.
+      // Every interceptor that hooks anything on this runtime says so. Two have
+      // nothing to hook on some runtimes: `bun` outside Bun, and `sqlite` where
+      // `node:sqlite` does not exist yet (Node 20).
       for (const interceptor of interceptors) {
-        if (interceptor.name === 'bun') {
-          continue; // a no-op outside Bun
+        if (interceptor.name === 'bun' || interceptor.name === 'sqlite') {
+          continue;
         }
         const installed = (interceptor.surfaces?.() ?? []).filter(
           (s) => s.state === 'installed',
