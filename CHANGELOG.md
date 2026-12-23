@@ -5,6 +5,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-23
+
+Under the policy, and past it. The operating system's own sandbox is set from
+the policy with `--sandbox`
+([`docs/adr/0016`](docs/adr/0016-an-os-sandbox-set-from-the-policy.md)), and
+its network goes by host: only what the policy grants leaves the machine
+([`docs/adr/0017`](docs/adr/0017-egress-by-host-under-the-sandbox.md)). A
+grant can no longer be borrowed by calling through the package that holds it
+([`docs/adr/0014`](docs/adr/0014-whose-permission-a-call-needs.md)). Known
+malware is refused before the install runs, with `--advisories`
+([`docs/adr/0015`](docs/adr/0015-known-malware-before-the-install.md)). And
+`dephawk feed` installs a package where there is nothing to take and says what
+it did ([`docs/adr/0018`](docs/adr/0018-a-feed-made-from-behaviour.md)) —
+experimental. Where this leaves dephawk beside the tools next to it, ahead and
+behind, is in [`docs/comparison.md`](docs/comparison.md).
+
 ### Added
 
 - **`dephawk feed` — detonate a package and say what it did (experimental).**
@@ -122,6 +138,10 @@ true`. ([`docs/adr/0015`](docs/adr/0015-known-malware-before-the-install.md))
 - **`docs/comparison.md`**: dephawk beside install firewalls, LavaMoat, the
   runtimes' permission systems and Harden-Runner — ahead, level and behind,
   with dephawk's side linked to the tests that assert it.
+- **The demo in the README is re-recorded**, strongest act first: a release
+  nobody has reviewed is detonated and judged, the OS sandbox refuses two
+  programs that are not JavaScript, and a dependency already in the tree has
+  every call named and blocked. `npm run demo:feed` runs the first act.
 - **`--harden` is described as what it is.** The documentation said the
   runtime "refuses in native code" and stopped there. Node states that its
   permission model gives no security guarantee against malicious code, and
