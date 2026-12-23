@@ -1,6 +1,14 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { ModuleLoaderInterceptor } from '../../../src/adapters/interceptors/module-loader.interceptor.js';
 import { loadBuiltin } from '../../../src/adapters/interceptors/support.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  INITIATOR_TRACKING,
+  initiator,
+} from '../../../src/adapters/attribution/scheduling-context.js';
 import type { Disposable } from '../../../src/application/ports.js';
 import { recordSpy } from './spy.js';
 
@@ -127,4 +135,84 @@ describe('ModuleLoaderInterceptor', () => {
     }).toThrow(/dephawk: blocked/);
     expect(spy.last?.detail).toContain('require.extensions');
   });
+});
+
+describe('ModuleLoaderInterceptor — a module loads as the package it belongs to', () => {
+  type Probe = { atLoad: string | undefined; later: Promise<string | undefined> };
+  const probe = globalThis as { __dephawkInitiator?: () => string | undefined };
+
+  function project(): { root: string; load: (id: string) => Probe } {
+    const root = mkdtempSync(join(tmpdir(), 'dephawk-initiator-'));
+    const body = [
+      'module.exports = {',
+      '  atLoad: globalThis.__dephawkInitiator(),',
+      // The test may be over, and the probe gone, by the time the timer fires.
+      '  later: new Promise((done) => setTimeout(() => done(globalThis.__dephawkInitiator?.()), 0)),',
+      '};',
+    ].join('\n');
+    for (const name of ['plain-pkg', '@scope/scoped-pkg']) {
+      const dir = join(root, 'node_modules', name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ name, main: 'index.js' }),
+      );
+      writeFileSync(join(dir, 'index.js'), body);
+    }
+    writeFileSync(join(root, 'own.js'), body);
+    const require = createRequire(join(root, 'app.js'));
+    return { root, load: (id) => require(id) as Probe };
+  }
+
+  it.skipIf(!INITIATOR_TRACKING)('and the work it starts carries the name', async () => {
+    installed = new ModuleLoaderInterceptor().install(recordSpy().record);
+    probe.__dephawkInitiator = initiator;
+    const { root, load } = project();
+    try {
+      const plain = load('plain-pkg');
+      const scoped = load('@scope/scoped-pkg');
+      const own = load('./own.js');
+
+      expect(plain.atLoad).toBe('plain-pkg');
+      expect(await plain.later).toBe('plain-pkg');
+      expect(scoped.atLoad).toBe('@scope/scoped-pkg');
+      expect(await scoped.later).toBe('@scope/scoped-pkg');
+      // The application's own file is nobody's load.
+      expect(own.atLoad).toBeUndefined();
+      expect(await own.later).toBeUndefined();
+      // And nothing leaks out to the caller.
+      expect(initiator()).toBeUndefined();
+    } finally {
+      delete probe.__dephawkInitiator;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!INITIATOR_TRACKING)('stops when the interceptor is disposed', () => {
+    const local = new ModuleLoaderInterceptor().install(recordSpy().record);
+    local.dispose();
+    probe.__dephawkInitiator = initiator;
+    const { root, load } = project();
+    try {
+      expect(load('plain-pkg').atLoad).toBeUndefined();
+    } finally {
+      delete probe.__dephawkInitiator;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(INITIATOR_TRACKING)(
+    'is left off where carrying it would slow every await',
+    () => {
+      installed = new ModuleLoaderInterceptor().install(recordSpy().record);
+      probe.__dephawkInitiator = initiator;
+      const { root, load } = project();
+      try {
+        expect(load('plain-pkg').atLoad).toBeUndefined();
+      } finally {
+        delete probe.__dephawkInitiator;
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

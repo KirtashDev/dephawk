@@ -122,6 +122,7 @@ export class Monitor {
         allowed: verdict.allowed,
         blocked,
         reason: verdict.reason,
+        initiator: attribution.initiator,
         timestamp: this.deps.clock.now(),
       }),
     );

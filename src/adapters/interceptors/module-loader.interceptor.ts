@@ -1,10 +1,13 @@
 import type { CapabilityInterceptor, Disposable } from '../../application/ports.js';
+import { packageOwningPath } from '../../domain/package-dir.js';
+import { INITIATOR_TRACKING, runLoading } from '../attribution/scheduling-context.js';
 import {
   blockedError,
   loadBuiltin,
   patchMethod,
   report,
   restorer,
+  type AnyFn,
   type RecordFn,
 } from './support.js';
 
@@ -57,6 +60,42 @@ interface Guard {
   current: unknown;
 }
 
+/** Whether a module's body is currently run as the package that owns it. */
+let tracking = false;
+/** Loaders already made to carry their owner; the guard makes the change permanent. */
+const carrying = new WeakSet<object>();
+
+/**
+ * Make CommonJS modules load *as* the package they belong to: every timer,
+ * promise and I/O callback a module body starts then carries that package's
+ * name, wherever it ends up running (see
+ * {@link import('../attribution/scheduling-context.js').initiator}). Only where
+ * that is free — see `INITIATOR_TRACKING`.
+ *
+ * ES modules are not compiled through `_compile`, and are not covered.
+ */
+function loadAsOwner(proto: Record<string, unknown>): void {
+  const original = proto['_compile'];
+  if (typeof original !== 'function' || carrying.has(proto)) {
+    return;
+  }
+  const compile = original as AnyFn;
+  try {
+    proto['_compile'] = function _compile(this: unknown, ...args: unknown[]): unknown {
+      if (!tracking) {
+        return Reflect.apply(compile, this, args);
+      }
+      const filename = typeof args[1] === 'string' ? args[1] : '';
+      return runLoading(packageOwningPath(filename), () =>
+        Reflect.apply(compile, this, args),
+      );
+    };
+    carrying.add(proto);
+  } catch {
+    // Already guarded and refusing writes, or frozen: load without the context.
+  }
+}
+
 /** Per-object registry of installed guards, keyed by property name. */
 const GUARDS = new WeakMap<object, Map<string, Guard>>();
 
@@ -76,6 +115,14 @@ export class ModuleLoaderInterceptor implements CapabilityInterceptor {
     const restores: (() => void)[] = [];
 
     const proto = (Module['prototype'] ?? {}) as Record<string, unknown>;
+    // Before the guard: what it then protects is the context-carrying loader.
+    if (INITIATOR_TRACKING) {
+      loadAsOwner(proto);
+      tracking = true;
+      restores.push(() => {
+        tracking = false;
+      });
+    }
     guardAssignment(proto, '_compile', 'Module.prototype._compile', record, restores);
     guardAssignment(Module, '_load', 'Module._load', record, restores);
     guardAssignment(

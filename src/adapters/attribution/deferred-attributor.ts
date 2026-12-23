@@ -1,6 +1,6 @@
 import type { Attribution, Attributor } from '../../application/ports.js';
 import { StackAttributor } from './stack-attributor.js';
-import { causeStacks, schedulingStack } from './scheduling-context.js';
+import { causeStacks, initiator, schedulingStack } from './scheduling-context.js';
 
 /** Separates the live stack from the scheduling stack in a joined trace. */
 export const SCHEDULED_FROM = '--- scheduled from ---';
@@ -37,6 +37,11 @@ export const SCHEDULED_FROM = '--- scheduled from ---';
  * application's. A dependency that gets hold of such a socket and writes to it
  * with its own frames on the stack is still caught by the live stack; one that
  * arranges to have no frames at all is not. ADR 0009 records that as accepted.
+ *
+ * And when every stack names nobody, the last thing known is the package whose
+ * module load began the work (see
+ * {@link import('./scheduling-context.js').initiator}). That is reported next to
+ * the call and changes nothing about how it is judged.
  */
 export class DeferredAttributor implements Attributor {
   private readonly inner: Attributor;
@@ -78,6 +83,17 @@ export class DeferredAttributor implements Attributor {
         origin: deferred.origin,
         frames: [...direct.frames, SCHEDULED_FROM, ...deferred.frames],
       };
+    }
+    if (direct.origin === 'unknown') {
+      // Nothing names anybody. If this work began while a package was being
+      // loaded, say so — as a lead. The call stays nobody's: it is judged by
+      // the default policy, not that package's. A package that could have a
+      // call judged as another's by getting itself called during that one's
+      // load would be borrowing its permissions.
+      const began = initiator();
+      if (began !== undefined) {
+        return { ...direct, initiator: began };
+      }
     }
     return direct;
   }

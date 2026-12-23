@@ -19,6 +19,8 @@ export interface Row {
   readonly severity: Severity;
   readonly package: string | null;
   readonly origin: Origin;
+  /** For an unattributed row: the package whose load began the work. */
+  readonly initiator: string | undefined;
   readonly capability: DhEvent['capability'];
   readonly detail: string;
   readonly blocked: boolean;
@@ -37,11 +39,19 @@ export interface Row {
  * `(unattributed)` says dephawk could not tell — and, unlike your code, it was
  * held to the default policy.
  */
-export function displayPackage(row: Pick<Row, 'package' | 'origin'>): string {
+export function displayPackage(
+  row: Pick<Row, 'package' | 'origin'> & { readonly initiator?: string | undefined },
+): string {
   if (row.package !== null) {
     return row.package;
   }
-  return row.origin === 'application' ? '(your code)' : '(unattributed)';
+  if (row.origin === 'application') {
+    return '(your code)';
+  }
+  // Still nobody's — but the work began while this package was loading.
+  return row.initiator === undefined
+    ? '(unattributed)'
+    : `(unattributed · began in ${row.initiator})`;
 }
 
 const ORDER: Record<Severity, number> = { critical: 0, notice: 1, normal: 2 };
@@ -51,7 +61,7 @@ export function aggregate(events: readonly DhEvent[]): Row[] {
   const byKey = new Map<string, Row>();
   for (const event of events) {
     const severity = severityOf(event);
-    const key = `${severity}|${event.package ?? ''}|${event.origin}|${event.capability}|${event.detail}|${event.blocked}`;
+    const key = `${severity}|${event.package ?? ''}|${event.initiator ?? ''}|${event.origin}|${event.capability}|${event.detail}|${event.blocked}`;
     const existing = byKey.get(key);
     if (existing) {
       existing.count += 1;
@@ -60,6 +70,7 @@ export function aggregate(events: readonly DhEvent[]): Row[] {
         severity,
         package: event.package,
         origin: event.origin,
+        initiator: event.initiator,
         capability: event.capability,
         detail: event.detail,
         blocked: event.blocked,

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
 import timers from 'node:timers';
 import { FsInterceptor } from '../../../src/adapters/interceptors/fs.interceptor.js';
 import { SchedulerInterceptor } from '../../../src/adapters/interceptors/scheduler.interceptor.js';
@@ -151,6 +152,120 @@ describe('SchedulerInterceptor', () => {
     const after = (timers.setTimeout as unknown as Record<symbol, unknown>)[custom];
     expect(after).toBe(before);
     expect(after).toBeTypeOf('function');
+  });
+
+  describe('a built-in hidden one step further', () => {
+    const here = 'scheduler.interceptor.test';
+    const settle = (): Promise<void> => new Promise((done) => setTimeout(done, 20));
+
+    it('follows a bound built-in into a timer', async () => {
+      const { seen } = contextAtCallTime();
+
+      setTimeout(fs.readFileSync.bind(null, secretFile), 0);
+      await settle();
+
+      expectEvery(seen, (context) => expect(context).toContain(here));
+    });
+
+    it('follows it into an event listener', async () => {
+      const { seen } = contextAtCallTime();
+      const emitter = new EventEmitter();
+
+      emitter.on('go', fs.readFileSync.bind(null, secretFile));
+      emitter.emit('go');
+      await settle();
+
+      expectEvery(seen, (context) => expect(context).toContain(here));
+    });
+
+    it('follows it into another built-in’s callback', async () => {
+      const { seen } = contextAtCallTime();
+
+      // `stat` calls back with (err, stats): the bound read ignores both.
+      fs.stat(secretFile, fs.readFileSync.bind(null, secretFile, 'utf8') as never);
+      await settle();
+
+      expect(seen.some((context) => context?.includes(here))).toBe(true);
+    });
+
+    it('follows a built-in bound in as an argument', async () => {
+      const { seen } = contextAtCallTime();
+
+      setTimeout(Reflect.apply.bind(null, fs.readFileSync, fs, [secretFile]), 0);
+      setTimeout(Function.prototype.call.bind(fs.readFileSync, fs, secretFile), 0);
+      await settle();
+
+      expectEvery(seen, (context) => expect(context).toContain(here));
+    });
+
+    it('follows a function bound from a bound built-in', async () => {
+      const { seen } = contextAtCallTime();
+
+      const once = fs.readFileSync.bind(null);
+      setTimeout(once.bind(null, secretFile), 0);
+      await settle();
+
+      expectEvery(seen, (context) => expect(context).toContain(here));
+    });
+
+    it('follows a built-in riding along as a timer’s argument', async () => {
+      const { seen } = contextAtCallTime();
+
+      setTimeout(Reflect.apply, 0, fs.readFileSync, fs, [secretFile]);
+      setImmediate(Reflect.apply, fs.readFileSync, fs, [secretFile]);
+      process.nextTick(Reflect.apply, fs.readFileSync, fs, [secretFile]);
+      await settle();
+
+      expectEvery(seen, (context) => expect(context).toContain(here));
+    });
+
+    it('leaves a bound built-in looking like what it is', () => {
+      contextAtCallTime();
+
+      const bound = fs.readFileSync.bind(null, secretFile);
+
+      expect(typeof bound).toBe('function');
+      expect(bound.name).toContain('bound');
+      expect(String(bound('utf8'))).toContain('_authToken');
+    });
+
+    it('leaves every other bind alone', () => {
+      contextAtCallTime();
+      function plain(this: unknown, value: number): number {
+        return value + 1;
+      }
+
+      const bound = plain.bind(null, 41);
+
+      expect(bound()).toBe(42);
+      expect(bound.name).toBe('bound plain');
+      expect(Function.prototype.toString.call(bound)).toContain('[native code]');
+    });
+
+    it('does not follow its own schedulers when they are bound', async () => {
+      contextAtCallTime();
+
+      // `promise.then.bind(promise)` and `setTimeout.bind(null, fn)` are
+      // ordinary code, and must not carry a stack around.
+      const context = await new Promise<string | undefined>((resolve) => {
+        const later = setTimeout.bind(null, () => resolve(schedulingStack()), 0);
+        later();
+      });
+
+      expect(context).toBeUndefined();
+    });
+
+    it('puts bind back on dispose', () => {
+      const before = Function.prototype.bind;
+      contextAtCallTime();
+      expect(Function.prototype.bind).not.toBe(before);
+
+      while (installed.length > 0) {
+        installed.pop()?.dispose();
+      }
+
+      expect(Function.prototype.bind).toBe(before);
+    });
   });
 
   it('restores every scheduler on dispose', () => {

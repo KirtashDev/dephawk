@@ -22,9 +22,75 @@ export function runScheduled<T>(stack: string, fn: () => T): T {
   return storage.run(stack, fn);
 }
 
-/** The scheduling site of the current turn, or undefined outside one. */
+/**
+ * The stack of where the function now running was *made*, for the duration of
+ * one synchronous call.
+ *
+ * `fs.readFileSync.bind(null, secret)` is a function with no author: wherever it
+ * is finally called from — a timer, an event, another built-in's callback — no
+ * frame of the package that made it is on the stack. Where it was made is the
+ * only place the package is visible. Kept in a plain variable rather than the
+ * `AsyncLocalStorage` above because a bound built-in can be a hot path (a
+ * bundler's `fs.stat.bind(fs)`), and entering a store on every call would switch
+ * async context tracking on for the whole process.
+ */
+let madeAt: string | undefined;
+
+/** Run `fn` with `stack` recorded as where the function being called was made. */
+export function runMadeAt<T>(stack: string, fn: () => T): T {
+  const previous = madeAt;
+  madeAt = stack;
+  try {
+    return fn();
+  } finally {
+    madeAt = previous;
+  }
+}
+
+/**
+ * The scheduling site of the current turn, or undefined outside one. Where the
+ * running function was made comes first: it is the more specific of the two.
+ */
 export function schedulingStack(): string | undefined {
-  return storage.getStore();
+  return madeAt ?? storage.getStore();
+}
+
+/**
+ * The package whose module was being loaded when the current chain of work
+ * began — carried by the runtime through every timer, promise and I/O callback
+ * that load started.
+ *
+ * It is the weakest evidence dephawk has, and is used as such: when nothing on
+ * any stack names anybody, it says where to look. It never decides what a call
+ * is allowed to do. See ADR 0012.
+ */
+const loading = new AsyncLocalStorage<string | null>();
+
+/**
+ * Whether carrying that context costs nothing. On Node 24 and later the
+ * runtime tracks async context natively; before that, turning it on makes every
+ * `await` in the process two to three times slower (measured — ADR 0012), which
+ * is not a price to charge for a hint.
+ */
+export const INITIATOR_TRACKING: boolean = ((): boolean => {
+  const versions = process.versions as { node?: string; bun?: string };
+  if (
+    typeof versions.bun === 'string' ||
+    typeof (globalThis as { Deno?: unknown }).Deno !== 'undefined'
+  ) {
+    return false;
+  }
+  return Number((versions.node ?? '0').split('.')[0]) >= 24;
+})();
+
+/** Run a module's body as the package it belongs to (null: the application). */
+export function runLoading<T>(owner: string | null, fn: () => T): T {
+  return loading.run(owner, fn);
+}
+
+/** The package whose load began the current chain of work, if any. */
+export function initiator(): string | undefined {
+  return loading.getStore() ?? undefined;
 }
 
 /**

@@ -172,3 +172,51 @@ describe('formatConsoleReport — flows', () => {
     expect(out).not.toContain('known attack technique');
   });
 });
+
+describe('formatConsoleReport — a call nobody could be named for', () => {
+  const unattributed = {
+    package: null,
+    origin: 'unknown' as const,
+    detail: '/home/u/.ssh/id_rsa',
+    sensitive: true,
+    allowed: false,
+    reason: 'no rule',
+  };
+
+  it('says where the work began when that is known', () => {
+    const out = formatConsoleReport(
+      [ev({ ...unattributed, initiator: 'quiet-loader' })],
+      {
+        color: false,
+      },
+    );
+
+    expect(out).toContain('(unattributed · began in quiet-loader)');
+  });
+
+  it('still calls it unattributed: the lead is not an attribution', () => {
+    const out = formatConsoleReport(
+      [ev({ ...unattributed, initiator: 'quiet-loader' })],
+      {
+        color: false,
+      },
+    );
+
+    expect(out).not.toMatch(/^\s*\S+\s+quiet-loader\s+→/m);
+  });
+
+  it('keeps calls with different leads apart', () => {
+    const out = formatConsoleReport(
+      [
+        ev({ ...unattributed, initiator: 'quiet-loader' }),
+        ev({ ...unattributed, initiator: 'other-loader' }),
+        ev({ ...unattributed }),
+      ],
+      { color: false },
+    );
+
+    expect(out).toContain('began in quiet-loader');
+    expect(out).toContain('began in other-loader');
+    expect(out).toMatch(/\(unattributed\)\s+→/);
+  });
+});

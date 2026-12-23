@@ -63,6 +63,12 @@ export interface Attribution {
   readonly origin: Origin;
   /** The relevant stack frames, with dephawk's own frames removed. */
   readonly frames: readonly string[];
+  /**
+   * For a call nobody could be named for: the package whose module load began
+   * the chain of work it came out of. A lead for the reader, not an
+   * attribution — policy never sees it.
+   */
+  readonly initiator?: string;
 }
 
 /**

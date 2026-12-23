@@ -101,7 +101,10 @@ export function draftPolicy(
       continue;
     }
     if (event.package === null) {
-      unattributed.add(`${event.capability} ${shorten(event.detail, home)}`);
+      // Where the work began is a lead for whoever reviews the draft — still
+      // not a grant: nothing here is written into any package's policy.
+      const lead = event.initiator === undefined ? '' : ` (began in ${event.initiator})`;
+      unattributed.add(`${event.capability} ${shorten(event.detail, home)}${lead}`);
       continue;
     }
     record(grantsFor(byPackage, event.package), event, home);

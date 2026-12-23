@@ -5,6 +5,8 @@ import {
 } from '../../src/adapters/attribution/deferred-attributor.js';
 import {
   causeStacks,
+  runLoading,
+  runMadeAt,
   runScheduled,
   runWithCauses,
 } from '../../src/adapters/attribution/scheduling-context.js';
@@ -173,5 +175,95 @@ describe('DeferredAttributor — explanations for a call nobody is on the stack 
     ).toThrow('boom');
 
     expect(causeStacks()).toEqual([]);
+  });
+});
+
+describe('DeferredAttributor — a function with no author', () => {
+  const calledByApp = ['Error', '    at main (/p/app.js:9:3)'].join('\n');
+
+  it('blames whoever made it when it is called from nowhere', () => {
+    const result = runMadeAt(scheduledByEvil, () => attributor.attribute(detached));
+
+    expect(result.package).toBe('evil-pkg');
+    expect(result.origin).toBe('dependency');
+    expect(result.frames).toContain(SCHEDULED_FROM);
+  });
+
+  it('stays the application’s when the application is the one calling it', () => {
+    // A library exporting `fs.readFile.bind(fs)` made the function; the
+    // application chose to call it, and with what.
+    const result = runMadeAt(scheduledByEvil, () => attributor.attribute(calledByApp));
+
+    expect(result.origin).toBe('application');
+    expect(result.package).toBeNull();
+  });
+
+  it('is more specific than the scheduling site', () => {
+    const scheduledByOther = [
+      'Error',
+      '    at later (/p/node_modules/other-pkg/index.js:1:1)',
+    ].join('\n');
+    const result = runScheduled(scheduledByOther, () =>
+      runMadeAt(scheduledByEvil, () => attributor.attribute(detached)),
+    );
+
+    expect(result.package).toBe('evil-pkg');
+  });
+
+  it('is forgotten when the call returns', () => {
+    runMadeAt(scheduledByEvil, () => undefined);
+
+    expect(attributor.attribute(detached).origin).toBe('unknown');
+  });
+});
+
+describe('DeferredAttributor — the package whose load began the work', () => {
+  it('is offered as a lead when nothing names anybody', () => {
+    const result = runLoading('quiet-pkg', () => attributor.attribute(detached));
+
+    expect(result.initiator).toBe('quiet-pkg');
+  });
+
+  it('does not attribute the call: it stays nobody’s, judged as nobody’s', () => {
+    const result = runLoading('quiet-pkg', () => attributor.attribute(detached));
+
+    expect(result.origin).toBe('unknown');
+    expect(result.package).toBeNull();
+  });
+
+  it('says nothing when a stack already names someone', () => {
+    const named = runLoading('quiet-pkg', () => attributor.attribute(scheduledByEvil));
+    const scheduled = runLoading('quiet-pkg', () =>
+      runScheduled(scheduledByEvil, () => attributor.attribute(detached)),
+    );
+
+    expect(named.package).toBe('evil-pkg');
+    expect(named.initiator).toBeUndefined();
+    expect(scheduled.package).toBe('evil-pkg');
+    expect(scheduled.initiator).toBeUndefined();
+  });
+
+  it('follows the work the load started', async () => {
+    const result = await runLoading(
+      'quiet-pkg',
+      () =>
+        new Promise<ReturnType<typeof attributor.attribute>>((resolve) =>
+          setImmediate(() => resolve(attributor.attribute(detached))),
+        ),
+    );
+
+    expect(result.initiator).toBe('quiet-pkg');
+  });
+
+  it('is nobody while the application’s own module loads', () => {
+    const result = runLoading('quiet-pkg', () =>
+      runLoading(null, () => attributor.attribute(detached)),
+    );
+
+    expect(result.initiator).toBeUndefined();
+  });
+
+  it('is nobody outside any load', () => {
+    expect(attributor.attribute(detached).initiator).toBeUndefined();
   });
 });
