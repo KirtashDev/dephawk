@@ -60,6 +60,14 @@ interface SocketNote {
 }
 let sockets = new WeakMap<object, SocketNote>();
 let requests = new WeakMap<object, string>();
+/**
+ * The same, keyed by the native handle under a socket. Written once per
+ * handle and never replaced: a handle connects once, and what dephawk saw it
+ * being connected to must not be something a later call can talk it out of.
+ */
+let handles = new WeakMap<object, SocketNote>();
+/** Who last called `send` on the datagram socket over each native handle. */
+let senders = new WeakMap<object, string>();
 const hosts = new Map<string, string>();
 
 /**
@@ -84,6 +92,8 @@ export function startTaint(
     hosts.clear();
     sockets = new WeakMap();
     requests = new WeakMap();
+    handles = new WeakMap();
+    senders = new WeakMap();
   };
 }
 
@@ -158,6 +168,39 @@ export function noteSocket(socket: unknown, detail: string, stack: string): void
   }
 }
 
+/**
+ * Remember where a native handle was pointed — the first time only. See
+ * {@link handles}.
+ */
+export function noteHandle(handle: unknown, detail: string, stack: string): void {
+  if (active && typeof handle === 'object' && handle !== null && !handles.has(handle)) {
+    handles.set(handle, { detail, stack });
+  }
+}
+
+/** What {@link noteHandle} recorded for `handle`, if anything. */
+export function handleNote(
+  handle: unknown,
+): { readonly detail: string; readonly stack: string } | undefined {
+  return typeof handle === 'object' && handle !== null ? handles.get(handle) : undefined;
+}
+
+/**
+ * Remember who is sending on a datagram socket. The native send often happens
+ * a tick later — after the socket has bound, or its target has resolved — from
+ * a callback with nobody on the stack.
+ */
+export function noteDatagramSender(handle: unknown, stack: string): void {
+  if (active && typeof handle === 'object' && handle !== null) {
+    senders.set(handle, stack);
+  }
+}
+
+/** What {@link noteDatagramSender} last recorded for `handle`. */
+export function datagramSender(handle: object): string | undefined {
+  return senders.get(handle);
+}
+
 /** Remember who built an HTTP request, and who last dialled its host. */
 export function noteRequest(request: unknown, detail: string, stack: string): void {
   if (!active) {
@@ -179,10 +222,14 @@ export function socketTarget(socket: object): string | undefined {
  * it is currently carrying, whoever opened it, whoever last asked for that
  * host. Each is a stack captured when that happened.
  */
-export function writersOf(socket: object, destination: string): readonly string[] {
+export function writersOf(
+  socket: object | undefined,
+  destination: string,
+  handle?: object,
+): readonly string[] {
   const stacks: string[] = [];
   try {
-    const message = (socket as { _httpMessage?: unknown })._httpMessage;
+    const message = (socket as { _httpMessage?: unknown } | undefined)?._httpMessage;
     if (typeof message === 'object' && message !== null) {
       const request = requests.get(message);
       if (request !== undefined) {
@@ -192,7 +239,10 @@ export function writersOf(socket: object, destination: string): readonly string[
   } catch {
     /* a hostile getter on the socket — the other two still stand */
   }
-  const opener = sockets.get(socket)?.stack;
+  // The handle's own record first: it cannot have been rewritten since.
+  const opener =
+    (handle === undefined ? undefined : handles.get(handle)?.stack) ??
+    (socket === undefined ? undefined : sockets.get(socket)?.stack);
   if (opener !== undefined) {
     stacks.push(opener);
   }

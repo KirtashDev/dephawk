@@ -8,6 +8,7 @@ import {
   type RecordFn,
   loadBuiltin,
 } from './support.js';
+import { inspectFetch, inspectWebSocketOpen } from './egress-api.js';
 import { noteRequest } from './taint.js';
 
 const http = loadBuiltin('node:http');
@@ -68,6 +69,12 @@ export class NetInterceptor implements CapabilityInterceptor {
           return Promise.reject(blockedError(`fetch to ${detail}`, decision.reason));
         }
         noteRequest(null, detail, rawStack);
+        // Where `fetch` is native (Bun, Deno) this is the only place its
+        // headers and body can be read; on Node the socket sees them too.
+        const refusal = inspectFetch(input, init, detail, record);
+        if (refusal !== null) {
+          return Promise.reject(refusal);
+        }
         return (originalFetch as (i: unknown, n?: unknown) => Promise<Response>)(
           input,
           init,
@@ -79,6 +86,42 @@ export class NetInterceptor implements CapabilityInterceptor {
       );
       restores.push(() => {
         globalObj.fetch = originalFetch;
+      });
+    }
+
+    // A native WebSocket (Bun, Deno) opens a connection no `node:net` socket
+    // carries. The constructor is wrapped rather than replaced, so
+    // `instanceof`, subclassing and the static constants keep working.
+    const socketGlobal = globalThis as { WebSocket?: unknown };
+    const OriginalWebSocket = socketGlobal.WebSocket;
+    if (typeof OriginalWebSocket === 'function') {
+      const patchedWebSocket: unknown = new Proxy(OriginalWebSocket, {
+        construct(target, args: unknown[], newTarget): object {
+          const detail = args[0] instanceof URL ? args[0].href : String(args[0]);
+          const decision = record({
+            capability: 'net.connect',
+            detail,
+            rawStack: captureStack(),
+          });
+          if (!decision.allow) {
+            throw blockedError(`WebSocket to ${detail}`, decision.reason);
+          }
+          const refusal = inspectWebSocketOpen(args, record);
+          if (refusal !== null) {
+            throw refusal;
+          }
+          return Reflect.construct(target, args, newTarget) as object;
+        },
+      });
+      socketGlobal.WebSocket = patchedWebSocket;
+      restores.push(
+        noteSurface(
+          'globalThis.WebSocket',
+          () => socketGlobal.WebSocket === patchedWebSocket,
+        ),
+      );
+      restores.push(() => {
+        socketGlobal.WebSocket = OriginalWebSocket;
       });
     }
 

@@ -2,9 +2,9 @@ import type { CapabilityInterceptor, Disposable } from '../../application/ports.
 import {
   asRuntimeInternals,
   blockedError,
+  captureStack,
   patchMethod,
   prototypeOf,
-  report,
   restorer,
   type RecordFn,
   loadBuiltin,
@@ -91,9 +91,13 @@ export class ListenInterceptor implements CapabilityInterceptor {
       (original) =>
         function (this: unknown, ...args: unknown[]): unknown {
           const detail = describe(args);
-          const decision = report(record, 'net.listen', detail);
+          const rawStack = captureStack();
+          const decision = record({ capability: 'net.listen', detail, rawStack });
           if (!decision.allow) {
             throw blockedError(`inbound listener on ${detail}`, decision.reason);
+          }
+          if (BUN && key === 'bind') {
+            expectUdpSocket(rawStack);
           }
           // Node resolves the bind address on the way through, so
           // `listen(0, '127.0.0.1')` would otherwise surface a `net.resolve`
@@ -107,6 +111,34 @@ export class ListenInterceptor implements CapabilityInterceptor {
       restores.push(restore);
     }
   }
+}
+
+const BUN = typeof (process.versions as { bun?: string }).bun === 'string';
+
+/**
+ * On Bun, `dgram` binds by calling `Bun.udpSocket` — later, from its own
+ * callback, with nobody on the stack. The Bun interceptor watches that call
+ * too, and would hold it to the default policy as nobody's: an application
+ * that binds a UDP socket was refused under `--enforce`. So a `bind` that was
+ * allowed leaves its stack here, and the `Bun.udpSocket` that follows is
+ * offered it as its cause.
+ *
+ * A queue, not a flag: each allowed bind vouches for one native socket, in
+ * order. A call with a dependency on its own stack never needs it.
+ */
+const expected: string[] = [];
+const MAX_EXPECTED = 16;
+
+function expectUdpSocket(stack: string): void {
+  if (expected.length >= MAX_EXPECTED) {
+    expected.shift();
+  }
+  expected.push(stack);
+}
+
+/** The stack of the `dgram` bind a native UDP socket is being opened for, if any. */
+export function takeExpectedUdpSocket(): string | undefined {
+  return expected.shift();
 }
 
 /** Describe a `server.listen(...)` bind target from its polymorphic args. */

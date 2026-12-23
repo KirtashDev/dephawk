@@ -1,7 +1,9 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CapabilityInterceptor, Disposable } from '../../application/ports.js';
+import { runWithCauses } from '../attribution/scheduling-context.js';
 import { FsInterceptor, type FsInterceptorOptions } from './fs.interceptor.js';
+import { takeExpectedUdpSocket } from './listen.interceptor.js';
 import { captureMonitoringEnv, restoreMonitoring } from './monitored-env.js';
 import {
   asRuntimeInternals,
@@ -162,7 +164,12 @@ export class BunInterceptor implements CapabilityInterceptor {
       'udpSocket',
       (original) =>
         function (this: unknown, ...args: unknown[]): unknown {
-          judge('net.listen', `udp:${describeEndpoint(args[0], '', 0)}`);
+          // Usually `node:dgram` binding for someone: see
+          // `takeExpectedUdpSocket`.
+          const binder = takeExpectedUdpSocket();
+          runWithCauses(binder === undefined ? [] : [binder], () =>
+            judge('net.listen', `udp:${describeEndpoint(args[0], '', 0)}`),
+          );
           return Reflect.apply(original, this, args);
         },
     );

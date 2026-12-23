@@ -38,7 +38,8 @@ export type Technique =
   | 'destructive-wipe'
   | 'agent-instruction-tamper'
   | 'ci-oidc-token-theft'
-  | 'secret-egress';
+  | 'secret-egress'
+  | 'dns-bypass';
 
 /** One-line, plain-English gloss + what to check — shown next to the finding. */
 export const TECHNIQUE_GLOSS: Record<Technique, string> = {
@@ -76,6 +77,8 @@ export const TECHNIQUE_GLOSS: Record<Technique, string> = {
     'reaching for the CI job’s identity — the GitHub Actions OIDC request variables or runtime token, GitLab job JWTs, or npm’s trusted-publishing token exchange. ChainDrop minted an OIDC token, traded it at npm’s exchange for a publish credential and signed the poisoned release with genuine provenance, so “has provenance” stopped meaning “clean”. Legitimate only for your release tooling — allowlist exactly that',
   'secret-egress':
     'a secret was in data sent where no legitimate client sends one — packed into the labels of a DNS query, or posted to a paste, webhook or tunnel endpoint. Not an inference from what was read and where it connected: its bytes (as written, or base64/base32/hex/URL-encoded) were found in what went out. Treat the credential as stolen and rotate it',
+  'dns-bypass':
+    'it spoke to a DNS resolver directly — over HTTPS, over TLS, or straight to port 53 — instead of asking the system to resolve. Names looked up this way are never seen as lookups, which is what makes it a good carrier for a DNS tunnel. A DNS client library does this legitimately; anything else has no reason to',
 };
 
 /**
@@ -283,6 +286,65 @@ const DEAD_DROP_HOSTS: readonly string[] = [
   'serveo.net',
   'pipedream.net',
 ];
+
+/**
+ * Public resolvers that answer DNS over HTTPS. Reaching one is how code looks
+ * names up without calling the system resolver — the one place a lookup is
+ * recorded, and where a DNS tunnel would be noticed.
+ */
+const DOH_HOSTS = [
+  'dns.google',
+  'dns.google.com',
+  'cloudflare-dns.com',
+  'one.one.one.one',
+  'dns.quad9.net',
+  'dns.nextdns.io',
+  'doh.opendns.com',
+  'dns.adguard-dns.com',
+  'doh.cleanbrowsing.org',
+  'dns.mullvad.net',
+  'doh.dns.sb',
+];
+
+/** The same resolvers by address, which is how a client that wants no lookup at all dials them. */
+const DOH_ADDRESSES = [
+  '1.1.1.1',
+  '1.0.0.1',
+  '8.8.8.8',
+  '8.8.4.4',
+  '9.9.9.9',
+  '149.112.112.112',
+];
+
+/**
+ * True when an outbound target is a resolver being spoken to directly: DNS over
+ * HTTPS (a known resolver, or the `/dns-query` path RFC 8484 gives it), DNS over
+ * TLS (port 853), or plain DNS to port 53 over a socket the package opened
+ * itself.
+ *
+ * None of it is malicious by nature — it is what a DNS client library does. It
+ * is flagged because of what it switches off: every name resolved this way is
+ * one `net.resolve` never sees, so a DNS tunnel run over it is invisible.
+ * Loopback is left alone: a local stub resolver is the system's, not a way
+ * around it.
+ */
+export function isDnsBypass(detail: string): boolean {
+  const host = extractHost(detail).replace(/\.$/, '');
+  if (host === 'localhost' || host === '::1' || host.startsWith('127.')) {
+    return false;
+  }
+  if (DOH_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
+    return true;
+  }
+  const port = extractPort(detail);
+  if (port === 53 || port === 853) {
+    return true;
+  }
+  if (DOH_ADDRESSES.includes(host) && (port === 443 || port === null)) {
+    return true;
+  }
+  return /^[a-z][a-z0-9+.-]*:\/\/[^/]+\/dns-query(?:[/?#]|$)/i.test(detail);
+}
 
 /** True when an outbound target is a known public dead-drop / relay channel. */
 export function isDeadDropHost(detail: string): boolean {
@@ -1033,6 +1095,8 @@ export function detectTechnique(
       if (isOidcTokenExchange(detail)) return 'ci-oidc-token-theft';
       if (isDeadDropHost(detail)) return 'dead-drop-c2';
       if (isLocalServicePivot(detail)) return 'local-service-pivot';
+      // The user's own code choosing its resolver is a configuration.
+      if (origin !== 'application' && isDnsBypass(detail)) return 'dns-bypass';
       return null;
     case 'fs.write':
       if (isWipeTarget(detail)) return 'destructive-wipe';

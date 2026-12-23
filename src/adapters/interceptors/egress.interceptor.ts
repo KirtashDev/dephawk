@@ -1,11 +1,12 @@
 import type { CapabilityInterceptor, Disposable } from '../../application/ports.js';
-import {
-  createCarry,
-  type FingerprintMatch,
-  type ScanCarry,
-} from '../../domain/fingerprint.js';
 import { dnsDestination, formatFlow } from '../../domain/flow.js';
-import { runWithCauses } from '../attribution/scheduling-context.js';
+import {
+  DroppedWrite,
+  hostPort,
+  inspectOutbound,
+  resetEgressState,
+} from './egress-core.js';
+import { installApiSinks } from './egress-api.js';
 import {
   blockedError,
   loadBuiltin,
@@ -16,21 +17,78 @@ import {
   type AnyFn,
   type RecordFn,
 } from './support.js';
-import { scanOutbound, socketTarget, startTaint, tracking, writersOf } from './taint.js';
+import {
+  datagramSender,
+  handleNote,
+  noteHandle,
+  scanOutbound,
+  socketTarget,
+  startTaint,
+  tracking,
+  writersOf,
+} from './taint.js';
 
 const net = loadBuiltin('node:net');
+const tls = loadBuiltin('node:tls');
+const util = loadBuiltin('node:util') as {
+  getSystemErrorMap?: () => Map<number, [string, string]>;
+};
 
-/** What is remembered about one stream between writes. */
-interface StreamState {
-  /** The stream's last few bytes, so a secret split across writes is one run. */
-  readonly carry: ScanCarry;
-  /**
-   * Sources already judged on this stream: null when allowed, otherwise why
-   * not. One event per secret per connection — a client that sends its token
-   * in every request on a kept-alive socket is one finding, not thousands.
-   */
-  verdicts: Map<string, string | null> | null;
-}
+/**
+ * `process.binding`, taken when this module loads — before the binding
+ * interceptor replaces it, so asking for the handle classes below is not
+ * itself reported as a dependency reaching for native internals.
+ */
+const rawBinding: unknown = (process as { binding?: unknown }).binding;
+
+/** Real Node, not a runtime imitating its handles in JavaScript. */
+const NATIVE_NODE =
+  (globalThis as { Deno?: unknown }).Deno === undefined &&
+  (process.versions as { bun?: string }).bun === undefined &&
+  (process.release as { name?: string } | undefined)?.name === 'node';
+
+/** Every way a native stream handle is given data to send. */
+const HANDLE_WRITES = [
+  'writeBuffer',
+  'writeAsciiString',
+  'writeUtf8String',
+  'writeUcs2String',
+  'writeLatin1String',
+  'writev',
+] as const;
+
+/** dephawk's own wrappers on the handle prototypes — see {@link coveredBelow}. */
+let handleWrappers = new WeakSet<object>();
+
+/**
+ * Which stream a handle was first seen under. Only used to find the HTTP
+ * request a socket is carrying, for attribution; never to decide where the
+ * handle leads or whether a secret may go there.
+ */
+let owners = new WeakMap<object, object>();
+
+/** Remembered answers of {@link isLocalHandle}: a handle's kind does not change. */
+let localHandles = new WeakMap<object, boolean>();
+
+/** Brand checks and facts read straight from native code — see {@link handleDestination}. */
+let tcpPeerName: AnyFn | null = null;
+let streamFd: AnyFn | null = null;
+let udpPeerName: AnyFn | null = null;
+let udpCovered = false;
+
+/** The errno a refused native write reports. */
+const EPERM = ((): number => {
+  try {
+    for (const [code, [name]] of util.getSystemErrorMap?.() ?? []) {
+      if (name === 'EPERM') {
+        return code;
+      }
+    }
+  } catch {
+    /* fall through */
+  }
+  return -1;
+})();
 
 /**
  * Finds secrets in what the process writes out.
@@ -55,8 +113,17 @@ interface StreamState {
  * stacks of whoever built the request, opened the socket, or last dialled the
  * host — see {@link writersOf}.
  *
- * Not seen here: HTTP/2 (its frames are written natively, below any JavaScript
- * stream), UDP, and the native `fetch` and `WebSocket` of Bun and Deno.
+ * On Node there is a second layer underneath: the native handle's own write
+ * methods (see {@link hookHandles}). `socket._handle` is reachable from
+ * JavaScript, and a write made on it never passes `_write`; and a `Buffer`
+ * queued by a write before the socket connected can be rewritten between the
+ * scan and the moment it is sent. Where the handle is hooked the scan happens
+ * there — at the last point JavaScript sees the data — and `_write` only notes
+ * which stream the handle belongs to.
+ *
+ * Datagrams are scanned at `UDP.prototype.send` on Node and through
+ * {@link inspectDatagram} elsewhere. HTTP/2, `fetch` and `WebSocket` have their
+ * own sinks in `egress-api.ts`.
  */
 export class EgressInterceptor implements CapabilityInterceptor {
   readonly name = 'egress';
@@ -66,6 +133,10 @@ export class EgressInterceptor implements CapabilityInterceptor {
     // Before the env interceptor in the install order, so this is still the
     // real environment.
     const stop = startTaint(process.env);
+
+    if (NATIVE_NODE) {
+      hookHandles(record, restores);
+    }
 
     const proto = prototypeOf((net as { Socket?: unknown }).Socket);
     if (proto) {
@@ -80,7 +151,7 @@ export class EgressInterceptor implements CapabilityInterceptor {
             callback: unknown,
           ): unknown {
             if (tracking()) {
-              const refusal = inspect(this, [chunk], record);
+              const refusal = atStream(this, [chunk], record);
               if (refusal !== null) {
                 return refuse(refusal, callback);
               }
@@ -94,7 +165,7 @@ export class EgressInterceptor implements CapabilityInterceptor {
         (original) =>
           function (this: object, chunks: unknown, callback: unknown): unknown {
             if (tracking() && Array.isArray(chunks)) {
-              const refusal = inspect(this, chunks as unknown[], record);
+              const refusal = atStream(this, chunks as unknown[], record);
               if (refusal !== null) {
                 return refuse(refusal, callback);
               }
@@ -114,9 +185,412 @@ export class EgressInterceptor implements CapabilityInterceptor {
       }
     }
 
-    restores.push(stop);
+    installApiSinks(record, restores);
+
+    restores.push(() => {
+      stop();
+      resetEgressState();
+      handleWrappers = new WeakSet();
+      owners = new WeakMap();
+      localHandles = new WeakMap();
+      tcpPeerName = null;
+      streamFd = null;
+      udpPeerName = null;
+      udpCovered = false;
+    });
     return restorer(restores);
   }
+}
+
+/**
+ * Scan a write at the stream, unless the native handle underneath will.
+ *
+ * Three cases. No hooked handle (Bun, Deno, a handle someone has planted a
+ * method on): scanned here, named by what the stream says. A hooked handle that
+ * leads off the machine: not scanned here at all — the handle hook sees the
+ * same data later and closer to the wire. A hooked handle that is the
+ * process's own output: scanned here *as that handle*, so that a refusal can
+ * drop the line and leave the stream alive, which only this level can do, and
+ * so that the handle hook, finding the verdict already reached, says nothing
+ * twice.
+ */
+function atStream(
+  stream: object,
+  chunks: readonly unknown[],
+  record: RecordFn,
+): Error | null {
+  const handle = hookedHandleOf(stream);
+  if (handle === null) {
+    return inspectOutbound(stream, chunks, record, {
+      destination: () => destinationOf(stream),
+      writers: (destination) => writersOf(stream, destination),
+    });
+  }
+  return isLocalHandle(handle) ? inspectHandle(handle, chunks, record) : null;
+}
+
+/**
+ * Refuse a write the way a stream implementation reports any failed write:
+ * through its callback. The stream then errors and destroys itself, and nothing
+ * reaches the wire.
+ */
+function refuse(refusal: Error, callback: unknown): undefined {
+  if (typeof callback === 'function') {
+    (callback as AnyFn)(refusal instanceof DroppedWrite ? null : refusal);
+    return undefined;
+  }
+  throw refusal;
+}
+
+/**
+ * The native handle under `stream`, if every write method it answers to is
+ * dephawk's own wrapper; otherwise null.
+ *
+ * A handle with a method planted on it, or with a prototype dephawk never
+ * saw, does not count: the stream is then scanned where it is, and the planted
+ * method, to put anything on the wire, still has to go through a wrapper.
+ */
+function hookedHandleOf(stream: object): object | null {
+  try {
+    const handle = (stream as { _handle?: unknown })._handle;
+    if (typeof handle !== 'object' || handle === null) {
+      return null;
+    }
+    for (const name of HANDLE_WRITES) {
+      const method = (handle as Record<string, unknown>)[name];
+      if (typeof method !== 'function' || !handleWrappers.has(method)) {
+        return null;
+      }
+    }
+    if (!owners.has(handle)) {
+      owners.set(handle, stream);
+    }
+    return handle;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a handle is the process's own output or a pipe — asked once each. */
+function isLocalHandle(handle: object): boolean {
+  let local = localHandles.get(handle);
+  if (local === undefined) {
+    const destination = handleDestination(handle);
+    local =
+      destination === 'stdout' || destination === 'stderr' || destination === 'pipe';
+    localHandles.set(handle, local);
+  }
+  return local;
+}
+
+/**
+ * Hook the native handles' write methods — Node only.
+ *
+ * `LibuvStreamWrap.prototype` (shared by TCP, pipes and TTYs) and
+ * `TLSWrap.prototype` each carry six ways to hand over data. They are what
+ * `net.Socket.prototype._write` itself calls, they are reachable from any
+ * socket as `socket._handle`, and before this hook a call made on them
+ * directly was a write dephawk never saw.
+ *
+ * The classes are taken from `process.binding` once, here, so the hooks are in
+ * place before any other code holds a handle — a wrapper installed after
+ * someone has kept the original is no hook at all. Nothing else is read from
+ * the bindings, and nothing is kept but the prototypes' own accessors, which
+ * are used as brand checks: `getpeername` succeeds only on a real TCP handle
+ * and the `fd` getter only on a real libuv stream, whatever the object says
+ * about itself.
+ */
+function hookHandles(record: RecordFn, restores: (() => void)[]): void {
+  const classes = nativeClasses();
+  const tcp = prototypeOf(classes['TCP']);
+  const udp = prototypeOf(classes['UDP']);
+  tcpPeerName = method(tcp, 'getpeername');
+  udpPeerName = method(udp, 'getpeername');
+
+  const done = new Set<object>();
+  for (const name of ['TCP', 'Pipe', 'TTY', 'TLSWrap']) {
+    for (
+      let proto: object | null = prototypeOf(classes[name]);
+      proto !== null && proto !== Object.prototype;
+      proto = Object.getPrototypeOf(proto) as object | null
+    ) {
+      if (
+        done.has(proto) ||
+        !Object.prototype.hasOwnProperty.call(proto, 'writeBuffer')
+      ) {
+        continue;
+      }
+      done.add(proto);
+      streamFd ??= getter(proto, 'fd');
+      for (const key of HANDLE_WRITES) {
+        const restore = patchMethod(proto as Record<string, unknown>, key, (original) => {
+          const wrapper = function (this: object, ...args: unknown[]): unknown {
+            if (tracking()) {
+              const chunks = key === 'writev' ? vector(args[1], args[2]) : [args[1]];
+              const errno = atHandle(this, args[0], chunks, record);
+              if (errno !== 0) {
+                return errno;
+              }
+            }
+            return original.apply(this, args);
+          };
+          handleWrappers.add(wrapper);
+          return wrapper;
+        });
+        if (restore) {
+          restores.push(restore);
+        }
+      }
+    }
+  }
+
+  // A TLS session layered on a socket that is already connected (STARTTLS, an
+  // HTTPS request through a proxy tunnel) never passes `connect`: the new
+  // handle inherits the name of the one it wraps, at the moment it is made.
+  const tlsSocket = prototypeOf((tls as { TLSSocket?: unknown }).TLSSocket);
+  if (tlsSocket) {
+    const restore = patchMethod(
+      tlsSocket,
+      '_wrapHandle',
+      (original) =>
+        function (this: object, ...args: unknown[]): unknown {
+          const wrapped: unknown = original.apply(this, args);
+          try {
+            const under = handleNote(
+              (args[0] as { _handle?: unknown } | undefined)?._handle,
+            );
+            if (under !== undefined) {
+              noteHandle(wrapped, under.detail, under.stack);
+            }
+          } catch {
+            /* a wrapped stream that is not a socket: the handle stays unnamed */
+          }
+          return wrapped;
+        },
+    );
+    if (restore) {
+      restores.push(restore);
+    }
+  }
+
+  if (udp) {
+    for (const key of ['send', 'send6']) {
+      const restore = patchMethod(
+        udp,
+        key,
+        (original) =>
+          function (this: object, ...args: unknown[]): unknown {
+            if (tracking() && Array.isArray(args[1])) {
+              const refusal = inspectOutbound(this, args[1] as unknown[], record, {
+                continuous: false,
+                destination: () => datagramDestination(this, args),
+                writers: () => {
+                  const sender = datagramSender(this);
+                  return sender === undefined ? [] : [sender];
+                },
+              });
+              if (refusal !== null) {
+                return failRequest(args[0], refusal);
+              }
+            }
+            return original.apply(this, args);
+          },
+      );
+      if (restore) {
+        restores.push(restore);
+        udpCovered = true;
+      }
+    }
+  }
+}
+
+/** The handle classes, or nothing where the runtime will not give them. */
+function nativeClasses(): Record<string, unknown> {
+  const found: Record<string, unknown> = {};
+  if (typeof rawBinding !== 'function') {
+    return found;
+  }
+  // `process.binding` warns under `--pending-deprecation`. The warning would be
+  // about dephawk, on every monitored start, and there is nothing the user
+  // could do with it.
+  const holder = process as { noDeprecation?: boolean | undefined };
+  const before = holder.noDeprecation;
+  holder.noDeprecation = true;
+  try {
+    for (const [binding, name] of [
+      ['tcp_wrap', 'TCP'],
+      ['pipe_wrap', 'Pipe'],
+      ['tty_wrap', 'TTY'],
+      ['tls_wrap', 'TLSWrap'],
+      ['udp_wrap', 'UDP'],
+    ] as const) {
+      try {
+        const exports = (rawBinding as AnyFn).call(process, binding) as Record<
+          string,
+          unknown
+        > | null;
+        found[name] = exports?.[name];
+      } catch {
+        /* not built into this Node */
+      }
+    }
+  } finally {
+    holder.noDeprecation = before;
+  }
+  return found;
+}
+
+function method(proto: Record<string, unknown> | null, name: string): AnyFn | null {
+  const value = proto?.[name];
+  return typeof value === 'function' ? (value as AnyFn) : null;
+}
+
+function getter(proto: object, name: string): AnyFn | null {
+  const found = Object.getOwnPropertyDescriptor(proto, name)?.get;
+  return typeof found === 'function' ? (found as AnyFn) : null;
+}
+
+/** The data in a native `writev(req, chunks, allBuffers)` call. */
+function vector(chunks: unknown, allBuffers: unknown): readonly unknown[] {
+  if (!Array.isArray(chunks)) {
+    return [];
+  }
+  if (allBuffers === true) {
+    return chunks as unknown[];
+  }
+  // Otherwise the array alternates: data, encoding, data, encoding…
+  const data: unknown[] = [];
+  for (let i = 0; i < chunks.length; i += 2) {
+    data.push(chunks[i]);
+  }
+  return data;
+}
+
+/**
+ * Scan a native write. Returns 0 to let it through, or the errno the native
+ * method should report instead of writing — which `net` turns into a failed
+ * write and a destroyed socket, exactly as it does a real one.
+ */
+function atHandle(
+  handle: object,
+  req: unknown,
+  chunks: readonly unknown[],
+  record: RecordFn,
+): number {
+  const refusal = inspectHandle(handle, chunks, record);
+  return refusal === null ? 0 : failRequest(req, refusal);
+}
+
+function inspectHandle(
+  handle: object,
+  chunks: readonly unknown[],
+  record: RecordFn,
+): Error | null {
+  return inspectOutbound(handle, chunks, record, {
+    destination: () => handleDestination(handle),
+    writers: (destination) => writersOf(owners.get(handle), destination, handle),
+  });
+}
+
+function failRequest(req: unknown, refusal: Error): number {
+  try {
+    if (typeof req === 'object' && req !== null) {
+      // `net` appends this to the error it builds from the errno.
+      (req as { error?: unknown }).error = refusal.message;
+    }
+  } catch {
+    /* a frozen request object: the errno alone still stops the write */
+  }
+  return EPERM;
+}
+
+/**
+ * Where a native handle's bytes go, from what cannot be forged.
+ *
+ * First, what dephawk saw the handle being connected to — recorded once, at
+ * `connect`, and never replaced. Then what the handle itself reports through
+ * the native accessors taken at install: a peer address, which only a TCP
+ * handle has, so a connected socket can never pass for anything else; then a
+ * descriptor, which only a pipe or a terminal has by this point. Nothing is
+ * read from the JavaScript objects around the handle, all of which belong to
+ * whoever is writing.
+ */
+function handleDestination(handle: object): string {
+  const noted = handleNote(handle)?.detail;
+  if (noted !== undefined) {
+    return noted;
+  }
+  if (tcpPeerName !== null) {
+    try {
+      const peer: { address?: unknown; port?: unknown } = {};
+      tcpPeerName.call(handle, peer);
+      // A TCP handle, connected or not: never the process's own output.
+      return typeof peer.address === 'string' && peer.address.length > 0
+        ? hostPort(peer.address, peer.port)
+        : 'unknown';
+    } catch {
+      /* not a TCP handle */
+    }
+  }
+  if (streamFd !== null) {
+    try {
+      const fd: unknown = streamFd.call(handle);
+      if (fd === 1) {
+        return 'stdout';
+      }
+      if (fd === 2) {
+        return 'stderr';
+      }
+      return 'pipe';
+    } catch {
+      /* not a libuv stream: TLS over something dephawk did not see wrapped */
+    }
+  }
+  return 'unknown';
+}
+
+/** Where a native `send(req, list, count[, port, ip], hasCallback)` goes. */
+function datagramDestination(handle: object, args: readonly unknown[]): string {
+  if (typeof args[3] === 'number' && typeof args[4] === 'string') {
+    return `udp://${hostPort(args[4], args[3])}`;
+  }
+  if (udpPeerName !== null) {
+    try {
+      const peer: { address?: unknown; port?: unknown } = {};
+      udpPeerName.call(handle, peer);
+      if (typeof peer.address === 'string' && peer.address.length > 0) {
+        return `udp://${hostPort(peer.address, peer.port)}`;
+      }
+    } catch {
+      /* not connected */
+    }
+  }
+  return 'unknown';
+}
+
+/**
+ * A datagram about to be sent through `dgram`, on a runtime whose native send
+ * dephawk cannot hook. Returns the error to throw, or null. Where the native
+ * hook is in place this does nothing: the datagram is scanned there.
+ */
+export function inspectDatagram(
+  socket: object,
+  message: unknown,
+  detail: string,
+  sender: string,
+  record: RecordFn,
+): Error | null {
+  if (udpCovered || !tracking()) {
+    return null;
+  }
+  const chunks = Array.isArray(message) ? (message as unknown[]) : [message];
+  return inspectOutbound(socket, chunks, record, {
+    continuous: false,
+    // `udp` alone is a send on a connected socket, whose target this hook
+    // does not carry.
+    destination: () => (detail === 'udp' ? 'unknown' : detail),
+    writers: () => [sender],
+  });
 }
 
 /**
@@ -148,127 +622,6 @@ export function inspectHostname(hostname: string, record: RecordFn): Error | nul
     }
   }
   return null;
-}
-
-const states = new WeakMap<object, StreamState>();
-
-/**
- * How many judgements are in progress, one inside another. Judging reads
- * properties of the stream and calls the recorder, and either can be made to
- * write to a socket in turn — a reporter that ships events over HTTP, or a
- * getter planted on the stream. Such a write is scanned like any other; it is
- * never waved through for being re-entrant, which would make "write it from
- * inside dephawk's own judgement" a way past. Only the nesting is bounded.
- */
-let judging = 0;
-const MAX_NESTED_JUDGEMENTS = 8;
-
-/**
- * Scan what is about to be written to `stream`. Returns why it must not be, or
- * null. `chunks` holds strings, byte arrays, or `{ chunk }` wrappers of either.
- */
-function inspect(
-  stream: object,
-  chunks: readonly unknown[],
-  record: RecordFn,
-): Error | null {
-  let state = states.get(stream);
-  if (state === undefined) {
-    state = { carry: createCarry(), verdicts: null };
-    states.set(stream, state);
-  }
-
-  let matches: FingerprintMatch[] | null = null;
-  for (const entry of chunks) {
-    const data = payloadOf(entry);
-    if (data === null) {
-      continue;
-    }
-    const found = scanOutbound(data, state.carry);
-    if (found.length > 0) {
-      (matches ??= []).push(...found);
-    }
-  }
-  if (matches === null) {
-    return null;
-  }
-
-  if (judging >= MAX_NESTED_JUDGEMENTS) {
-    // Nothing legitimate gets here: it takes a secret written from inside the
-    // judgement of a secret, eight deep. Refused in every mode rather than let
-    // through unjudged.
-    return blockedError(
-      'sending a secret',
-      'written from inside the inspection of another write',
-    );
-  }
-  judging += 1;
-  try {
-    return judge(stream, state, matches, record);
-  } finally {
-    judging -= 1;
-  }
-}
-
-function judge(
-  stream: object,
-  state: StreamState,
-  matches: readonly FingerprintMatch[],
-  record: RecordFn,
-): Error | null {
-  const destination = destinationOf(stream);
-  const verdicts = (state.verdicts ??= new Map<string, string | null>());
-
-  for (const match of matches) {
-    let reason = verdicts.get(match.label);
-    if (reason === undefined) {
-      const decision = runWithCauses(writersOf(stream, destination), () =>
-        report(record, 'data.egress', formatFlow(match.label, destination)),
-      );
-      reason = decision.allow ? null : decision.reason;
-      verdicts.set(match.label, reason);
-    }
-    if (reason !== null) {
-      const error = blockedError(`sending ${match.label} to ${destination}`, reason);
-      // The process's own output is not something to tear down: the write is
-      // dropped and the stream lives.
-      return isLocal(destination) ? new DroppedWrite(error.message) : error;
-    }
-  }
-  return null;
-}
-
-/** A refusal that drops the data without failing the stream. */
-class DroppedWrite extends Error {}
-
-/**
- * Refuse a write the way a stream implementation reports any failed write:
- * through its callback. The stream then errors and destroys itself, and nothing
- * reaches the wire.
- */
-function refuse(refusal: Error, callback: unknown): undefined {
-  if (typeof callback === 'function') {
-    (callback as AnyFn)(refusal instanceof DroppedWrite ? null : refusal);
-    return undefined;
-  }
-  throw refusal;
-}
-
-function payloadOf(entry: unknown): string | Uint8Array | null {
-  if (typeof entry === 'string' || entry instanceof Uint8Array) {
-    return entry;
-  }
-  if (typeof entry === 'object' && entry !== null) {
-    const chunk = (entry as { chunk?: unknown }).chunk;
-    if (typeof chunk === 'string' || chunk instanceof Uint8Array) {
-      return chunk;
-    }
-  }
-  return null;
-}
-
-function isLocal(destination: string): boolean {
-  return destination === 'stdout' || destination === 'stderr' || destination === 'pipe';
 }
 
 /**
