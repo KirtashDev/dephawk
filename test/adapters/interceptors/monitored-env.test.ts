@@ -381,6 +381,25 @@ describe('the Deno preload in NODE_OPTIONS', () => {
     expect(monitoring.requires).toEqual([denoRequireFragment(real)]);
     expect(monitoring.requires?.[0]).toMatch(/^--require .*deno-preload\.cjs"?$/);
   });
+
+  it('is still added when something else called deno-preload.cjs is already required', () => {
+    const real = pathToFileURL(resolve('dist/register.js')).href;
+    const theirs = '--require /somewhere/else/deno-preload.cjs';
+    const monitoring = captureMonitoringEnv({ NODE_OPTIONS: theirs }, real);
+
+    expect(monitoring.requires).toEqual([theirs, denoRequireFragment(real)]);
+  });
+
+  it('is not added twice when it is the one already there', () => {
+    const real = pathToFileURL(resolve('dist/register.js')).href;
+    const own = denoRequireFragment(real) ?? '';
+    const monitoring = captureMonitoringEnv(
+      { NODE_OPTIONS: `--import ${real} ${own}` },
+      real,
+    );
+
+    expect(monitoring.requires).toEqual([own]);
+  });
 });
 
 describe('denoRequireFragment', () => {

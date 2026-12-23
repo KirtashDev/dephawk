@@ -35,6 +35,13 @@ export interface SandboxRequest {
   readonly readable: readonly string[];
   readonly writable: readonly string[];
   readonly protect: readonly string[];
+  /** `--sandbox-connect`: hosts, and hosts pinned to an address. */
+  readonly connect?: readonly string[];
+  readonly pins?: Readonly<Record<string, string>>;
+  /** The hosts an install downloads from. */
+  readonly registries?: readonly string[];
+  /** Linux, with hosts granted: the bridge to run in front of the command. */
+  readonly inner?: readonly string[];
 }
 
 export type Sandboxed =
@@ -116,17 +123,16 @@ export function sandboxPlatform(): SandboxPlatform | null {
     : null;
 }
 
-export function sandboxCommand(request: SandboxRequest): Sandboxed {
-  const platform = sandboxPlatform();
-  if (platform === null) {
-    return {
-      ok: false,
-      reason: `--sandbox needs sandbox-exec (macOS) or bwrap (Linux); there is neither on ${process.platform}`,
-    };
-  }
-
+/**
+ * What the sandbox for this request will allow — worked out before it is made,
+ * because a plan that lets hosts through needs the proxy started first.
+ */
+export function sandboxPlanFor(
+  request: SandboxRequest,
+  platform: SandboxPlatform,
+): SandboxPlan {
   const home = canonical(request.env['HOME'] ?? homedir());
-  const plan = planSandbox({
+  return planSandbox({
     policy: request.policy,
     platform,
     home,
@@ -139,15 +145,36 @@ export function sandboxCommand(request: SandboxRequest): Sandboxed {
     readable: request.readable.map(canonical),
     writable: request.writable.map(canonical),
     protect: request.protect.map(canonical),
+    ...(request.connect === undefined ? {} : { connect: request.connect }),
+    ...(request.pins === undefined ? {} : { pins: request.pins }),
+    ...(request.registries === undefined ? {} : { registries: request.registries }),
   });
+}
+
+export function sandboxCommand(request: SandboxRequest): Sandboxed {
+  const platform = sandboxPlatform();
+  if (platform === null) {
+    return {
+      ok: false,
+      reason: `--sandbox needs sandbox-exec (macOS) or bwrap (Linux); there is neither on ${process.platform}`,
+    };
+  }
+
+  const plan = sandboxPlanFor(request, platform);
   // A store reached through a symlink is, to the kernel, wherever it points.
   const resolved: SandboxPlan = {
     ...plan,
     hidden: unique(plan.hidden.flatMap((path) => [path, canonical(path)])),
+    revealed: unique(plan.revealed.flatMap((path) => [path, canonical(path)])),
     writable: plan.writable === null ? null : unique(plan.writable.map(canonical)),
   };
 
-  const paths = [...resolved.hidden, ...(resolved.writable ?? []), ...resolved.readOnly];
+  const paths = [
+    ...resolved.hidden,
+    ...resolved.revealed,
+    ...(resolved.writable ?? []),
+    ...resolved.readOnly,
+  ];
   const odd = paths.find((path) => !isProfilePath(path));
   if (odd !== undefined) {
     return {
@@ -169,9 +196,20 @@ export function sandboxCommand(request: SandboxRequest): Sandboxed {
     const trust = resolved.keychain
       ? withoutSystemCa(request.env)
       : { env: request.env, dropped: [] };
+    const made = seatbeltCommand(resolved, request.command, request.args);
+    // The profile for *this* run, tried on a program that does nothing: a
+    // profile the system will not take is found out here, with its reason,
+    // and not as a command that mysteriously failed to start.
+    const refused = worksHere(SANDBOX_EXEC, ['-p', made.args[1] ?? '', '/usr/bin/true']);
+    if (refused !== null) {
+      return {
+        ok: false,
+        reason: `--sandbox: sandbox-exec did not accept the rules for this run (${refused})`,
+      };
+    }
     return {
       ok: true,
-      ...seatbeltCommand(resolved, request.command, request.args),
+      ...made,
       plan: resolved,
       tool: 'sandbox-exec',
       env: trust.env,
@@ -196,18 +234,56 @@ export function sandboxCommand(request: SandboxRequest): Sandboxed {
   const mounted: SandboxPlan = {
     ...resolved,
     hidden: unique(plan.hidden.map(canonical)),
+    revealed: unique(plan.revealed.map(canonical)),
   };
+  // A process namespace of its own, where the kernel gives one: inside most
+  // containers `/proc` cannot be mounted again, and the sandbox is still worth
+  // having without it — said, not hidden.
+  const processNamespace =
+    worksHere('bwrap', [
+      '--unshare-pid',
+      '--ro-bind',
+      '/',
+      '/',
+      '--proc',
+      '/proc',
+      'true',
+    ]) === null;
   return {
     ok: true,
-    ...bubblewrapCommand(mounted, request.command, request.args, { kindOf }),
+    ...bubblewrapCommand(mounted, request.command, request.args, {
+      kindOf,
+      processNamespace,
+      ...(request.inner === undefined ? {} : { inner: request.inner }),
+    }),
     plan: mounted,
     tool: 'bwrap',
     env: request.env,
-    notes: [],
+    notes: processNamespace
+      ? []
+      : [
+          'no process namespace here: other processes are visible in /proc, and through one of them so is what it can read',
+        ],
   };
 }
 
 /** `/Users/me/.ssh` as `~/.ssh`. */
+function networkLine(plan: SandboxPlan): string {
+  if (plan.network === 'open') {
+    return 'open';
+  }
+  if (plan.network === 'loopback') {
+    return 'loopback only';
+  }
+  const names = [
+    ...plan.egress.hosts,
+    ...Object.entries(plan.egress.pins).map(([name, address]) => `${name}=${address}`),
+  ];
+  const shown = names.slice(0, 5).join(', ');
+  const more = names.length > 5 ? `, +${String(names.length - 5)}` : '';
+  return `loopback, and only ${shown}${more} — through dephawk's proxy, by name`;
+}
+
 function short(path: string, home: string): string {
   return path === home
     ? '~'
@@ -227,7 +303,7 @@ export function sandboxNotice(sandboxed: Sandboxed & { ok: true }, home: string)
     existing.length > named.length ? `, +${String(existing.length - named.length)}` : '';
   const lines = [
     `dephawk: sandboxed by the OS (${tool}) — the whole process tree, your own code included:`,
-    `           network  ${plan.network === 'loopback' ? 'loopback only' : 'open'}`,
+    `           network  ${networkLine(plan)}`,
     `           secrets  ${String(existing.length)} credential store${existing.length === 1 ? '' : 's'} hidden${named.length > 0 ? ` (${named.join(', ')}${more})` : ''}${plan.keychain ? ', and the keychain' : ''}`,
     `           writes   ${
       plan.writable === null
@@ -245,11 +321,14 @@ export function sandboxNotice(sandboxed: Sandboxed & { ok: true }, home: string)
       `           left open: ${short(open.what, canonicalHome)} — ${open.because}`,
     );
   }
+  for (const part of plan.narrowed) {
+    lines.push(`           in part: ${part.what} — ${part.because}`);
+  }
   for (const note of sandboxed.notes) {
     lines.push(`           note: ${note}`);
   }
   lines.push(
-    '           --sandbox-keep network,writes · --sandbox-read <path> · --sandbox-write <path>',
+    '           --sandbox-keep network,writes · --sandbox-read <path> · --sandbox-write <path> · --sandbox-connect <host>',
   );
   return `${lines.join('\n')}\n`;
 }

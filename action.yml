@@ -54,14 +54,23 @@ inputs:
     description: >
       Also run the command inside the operating system's sandbox (bubblewrap on
       Linux runners, sandbox-exec on macOS ones), set from your policy:
-      credential stores hidden, no network but loopback, writes only to the
-      workspace and temp — each unless a package is granted it. `true`, or a
-      comma-separated list of what your own code needs kept open (`network`,
-      `writes`). Linux runners need `bubblewrap` installed and unprivileged user
-      namespaces allowed; if the sandbox cannot be made, the step fails rather
-      than run unconfined. See docs/hardening.md.
+      credential stores hidden, writes only to the workspace and temp, and no
+      network but loopback and the hosts your policy grants (for an install,
+      its registries) — which go out through dephawk's own proxy, by name.
+      `true`, or a comma-separated list of what your own code needs kept open
+      (`network`, `writes`). Linux runners need `bubblewrap` installed and
+      unprivileged user namespaces allowed; if the sandbox cannot be made, the
+      step fails rather than run unconfined. See docs/hardening.md.
     required: false
     default: 'false'
+  sandbox-connect:
+    description: >
+      Hosts the command itself may reach under `sandbox`, beside the ones the
+      policy grants to packages: a comma-separated list (`api.example.com`,
+      `*.example.com`; `db.internal=10.0.0.5` also says which address the name
+      is). Setting it turns `sandbox` on.
+    required: false
+    default: ''
   advisories:
     description: >
       Before running the command, look every package in the lockfile up in the
@@ -148,6 +157,7 @@ runs:
         IN_HARDEN: ${{ inputs.harden }}
         IN_ADVISORIES: ${{ inputs.advisories }}
         IN_SANDBOX: ${{ inputs.sandbox }}
+        IN_SANDBOX_CONNECT: ${{ inputs.sandbox-connect }}
       run: bash "$GITHUB_ACTION_PATH/action/run.sh"
 
     - name: Upload SARIF to code scanning

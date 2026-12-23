@@ -32,8 +32,29 @@ const EXACT_VERSION = /^\d+\.\d+\.\d+/;
 
 /** The packages `text`, the contents of the lockfile called `file`, pins. */
 export function parseLockfile(file: string, text: string): LockedPackage[] {
+  return readLockfile(file, text).packages;
+}
+
+export interface ReadLockfile {
+  readonly packages: LockedPackage[];
+  /**
+   * Whether the file was read as what its name says it is. `false` is a file
+   * that is there and says nothing dephawk could follow — another encoding, a
+   * format newer than this, a truncated write. Its zero packages are not "no
+   * packages": nothing was checked.
+   */
+  readonly understood: boolean;
+}
+
+/** `parseLockfile`, and whether there was anything to parse. */
+export function readLockfile(file: string, raw: string): ReadLockfile {
+  // A byte-order mark is not part of any of these formats, and editors on
+  // Windows write one.
+  const text = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
   const found = new Map<string, LockedPackage>();
+  let entries = 0;
   const add = (name: string, version: string, host?: string): void => {
+    entries++;
     if (name.length === 0 || !EXACT_VERSION.test(version)) {
       return; // a git URL, a tarball, a workspace link — nothing a feed knows
     }
@@ -43,16 +64,34 @@ export function parseLockfile(file: string, text: string): LockedPackage[] {
     }
   };
 
+  let understood = false;
   if (file === 'package-lock.json' || file === 'npm-shrinkwrap.json') {
-    npmLock(text, add);
+    understood = npmLock(text, add);
   } else if (file === 'yarn.lock') {
     yarnLock(text, add);
+    // No entries is a project with no dependencies only if nothing but
+    // comments and Berry's own header is in it.
+    understood =
+      entries > 0 ||
+      !text
+        .split(/\r?\n/)
+        .some(
+          (line) =>
+            line.trim().length > 0 &&
+            !line.startsWith('#') &&
+            !line.startsWith(' ') &&
+            line !== '__metadata:',
+        );
   } else if (file === 'pnpm-lock.yaml') {
     pnpmLock(text, add);
+    understood =
+      entries > 0 ||
+      (/^lockfileVersion:/m.test(text) && !/^(packages|snapshots):\s*$/m.test(text));
   } else if (file === 'bun.lock') {
     bunLock(text, add);
+    understood = entries > 0 || /"packages"\s*:\s*\{\s*\}/.test(text);
   }
-  return [...found.values()];
+  return { packages: [...found.values()], understood };
 }
 
 type Add = (name: string, version: string, host?: string) => void;
@@ -74,15 +113,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const NODE_MODULES = 'node_modules/';
 
-function npmLock(text: string, add: Add): void {
+/** Returns whether `text` was a lockfile at all. */
+function npmLock(text: string, add: Add): boolean {
   let lock: unknown;
   try {
     lock = JSON.parse(text);
   } catch {
-    return;
+    return false;
   }
   if (!isRecord(lock)) {
-    return;
+    return false;
   }
   // lockfileVersion 2 and 3: a flat map keyed by where each package is put.
   const packages = lock['packages'];
@@ -104,7 +144,7 @@ function npmLock(text: string, add: Add): void {
         add(name, entry['version'], hostOf(entry['resolved']));
       }
     }
-    return;
+    return true;
   }
   // lockfileVersion 1: a tree.
   const walk = (dependencies: unknown): void => {
@@ -122,6 +162,7 @@ function npmLock(text: string, add: Add): void {
     }
   };
   walk(lock['dependencies']);
+  return isRecord(lock['dependencies']) || typeof lock['lockfileVersion'] === 'number';
 }
 
 /** `name` out of `name@range`, where the name may itself start with `@`. */
@@ -245,6 +286,88 @@ function bunLock(text: string, add: Add): void {
   }
 }
 
+/** Which packages the registry settings say do not come from a public registry. */
+export interface PrivateRegistries {
+  /** The registry everything comes from, unless a scope says otherwise, is private. */
+  readonly everything: boolean;
+  /** `@scope` → whether its registry is private. A scope not here follows `everything`. */
+  readonly scopes: Readonly<Record<string, boolean>>;
+}
+
+export const NO_PRIVATE_REGISTRIES: PrivateRegistries = { everything: false, scopes: {} };
+
+/**
+ * Read which registries are private out of `.npmrc` / `.yarnrc.yml` texts and
+ * the environment. Later texts do not override earlier ones: give them nearest
+ * first (the project's, then the home directory's).
+ */
+export function privateRegistries(
+  configs: readonly string[],
+  env: Readonly<Record<string, string | undefined>> = {},
+): PrivateRegistries {
+  let everything: boolean | undefined;
+  const scopes: Record<string, boolean> = Object.create(null) as Record<string, boolean>;
+  const isPrivate = (url: string): boolean | undefined => {
+    const host = hostOf(unquote(url));
+    return host === undefined ? undefined : !PUBLIC_HOSTS.has(host);
+  };
+  const say = (scope: string | undefined, url: string): void => {
+    const answer = isPrivate(url);
+    if (answer === undefined) {
+      return;
+    }
+    if (scope === undefined) {
+      everything ??= answer;
+    } else {
+      scopes[scope.toLowerCase()] ??= answer;
+    }
+  };
+  for (const [name, value] of Object.entries(env)) {
+    const match = /^npm_config_(?:(@[^:]+):)?registry$/i.exec(name);
+    if (match !== null && value !== undefined) {
+      say(match[1], value);
+    } else if (name === 'YARN_NPM_REGISTRY_SERVER' && value !== undefined) {
+      say(undefined, value);
+    }
+  }
+  for (const text of configs) {
+    let yarnScope: string | undefined;
+    let inScopes = false;
+    for (const line of text.split(/\r?\n/)) {
+      const npmrc = /^\s*(?:(@[^:=\s]+):)?registry\s*=\s*(\S+)/.exec(line);
+      if (npmrc !== null) {
+        say(npmrc[1], npmrc[2] ?? '');
+        continue;
+      }
+      if (/^npmScopes:\s*$/.test(line)) {
+        inScopes = true;
+        continue;
+      }
+      if (/^\S/.test(line)) {
+        inScopes = false;
+        const top = /^npmRegistryServer:\s*(\S+)/.exec(line);
+        if (top !== null) {
+          say(undefined, top[1] ?? '');
+        }
+        continue;
+      }
+      if (!inScopes) {
+        continue;
+      }
+      const scope = /^ {2}["']?@?([^\s:"']+)["']?:\s*$/.exec(line);
+      if (scope !== null) {
+        yarnScope = `@${scope[1] ?? ''}`;
+        continue;
+      }
+      const server = /^\s+npmRegistryServer:\s*(\S+)/.exec(line);
+      if (server !== null && yarnScope !== undefined) {
+        say(yarnScope, server[1] ?? '');
+      }
+    }
+  }
+  return { everything: everything ?? false, scopes };
+}
+
 /** The hosts whose packages anyone can look up. */
 const PUBLIC_HOSTS: ReadonlySet<string> = new Set([
   'registry.npmjs.org',
@@ -259,9 +382,21 @@ const PUBLIC_HOSTS: ReadonlySet<string> = new Set([
 export function isPublicPackage(
   pkg: LockedPackage,
   privateScopes: readonly string[] = [],
+  registries: PrivateRegistries = NO_PRIVATE_REGISTRIES,
 ): boolean {
   if (pkg.host !== undefined && !PUBLIC_HOSTS.has(pkg.host)) {
     return false;
+  }
+  // pnpm and Bun do not write down where a package came from, and Yarn Berry
+  // only sometimes. What the lockfile does not say, the registry settings do.
+  if (pkg.host === undefined) {
+    const scope = pkg.name.startsWith('@')
+      ? pkg.name.slice(0, pkg.name.indexOf('/'))
+      : '';
+    const scoped = scope.length > 0 ? registries.scopes[scope] : undefined;
+    if (scoped === true || (scoped === undefined && registries.everything)) {
+      return false;
+    }
   }
   return !privateScopes.some(
     (scope) => pkg.name === scope || pkg.name.startsWith(`${scope}/`),

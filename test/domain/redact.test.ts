@@ -7,6 +7,17 @@ describe('stripControlChars — no escape/newline reaches a reporter or the conf
     expect(stripControlChars('a\tb\r\nc\x00d\x7f')).toBe('a b  c d ');
   });
 
+  it('nor a one-byte CSI, a line separator, or text made to read backwards', () => {
+    // \x9b is CSI on a terminal that honours C1 controls.
+    expect(stripControlChars('x\x9b31mRED\x85y')).toBe('x 31mRED y');
+    expect(stripControlChars('a\u2028b\u2029c')).toBe('a b c');
+    // "evil\u202Egpj.exe" displays as "evilexe.jpg".
+    expect(stripControlChars('evil\u202egpj.exe')).toBe('evil gpj.exe');
+    expect(stripControlChars('a\u2066b\u2069c\u200fd')).toBe('a b c d');
+    // Ordinary non-ASCII text is left alone.
+    expect(stripControlChars('señor/日本語/naïve')).toBe('señor/日本語/naïve');
+  });
+
   it('leaves ordinary text untouched', () => {
     expect(stripControlChars('/home/alice/.ssh/id_rsa')).toBe('/home/alice/.ssh/id_rsa');
     expect(stripControlChars('sh -c curl x | sh')).toBe('sh -c curl x | sh');

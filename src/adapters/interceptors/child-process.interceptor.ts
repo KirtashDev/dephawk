@@ -14,6 +14,7 @@ import {
 
 const childProcess = loadBuiltin('node:child_process');
 
+import { pointedAtProxy, withEgressVariables } from './egress-tunnel.js';
 import {
   captureMonitoringEnv,
   missingMonitoring,
@@ -98,7 +99,7 @@ export class ChildProcessInterceptor implements CapabilityInterceptor {
             }
             // Node copies `process.env` in here to build the child's
             // environment; those reads are not the caller's doing.
-            return asRuntimeInternals(() => original(...args));
+            return asRuntimeInternals(() => withEgressVariables(() => original(...args)));
           },
       );
       if (restore) {
@@ -133,7 +134,9 @@ export class ChildProcessInterceptor implements CapabilityInterceptor {
             if (!decision.allow) {
               throw blockedError(`spawn of ${detail}`, decision.reason);
             }
-            return asRuntimeInternals(() => (original as AnyFn).apply(this, args));
+            return asRuntimeInternals(() =>
+              withEgressVariables(() => (original as AnyFn).apply(this, args)),
+            );
           },
       );
       if (restore) {
@@ -185,8 +188,11 @@ function reattachEnvPairs(
       env[pair.slice(0, eq)] = pair.slice(eq + 1);
     }
   }
-  const { env: patched, restored } = restoreMonitoring(env, monitoring);
-  if (restored.length > 0) {
+  const { env: repaired, restored } = restoreMonitoring(env, monitoring);
+  // Under the OS sandbox the child is also told where the proxy is — which is
+  // dephawk's own doing, and not something the caller left out.
+  const patched = pointedAtProxy(repaired);
+  if (restored.length > 0 || patched !== repaired) {
     options['envPairs'] = Object.entries(patched).map(
       ([key, value]) => `${key}=${value ?? ''}`,
     );
@@ -281,8 +287,13 @@ function reattach(args: unknown[], monitoring: MonitoringEnv): readonly string[]
     return missing.map(([name]) => name);
   }
 
-  const { env, restored } = restoreMonitoring(childEnv as NodeJS.ProcessEnv, monitoring);
-  if (restored.length > 0 && options !== undefined) {
+  const { env: repaired, restored } = restoreMonitoring(
+    childEnv as NodeJS.ProcessEnv,
+    monitoring,
+  );
+  // See `reattachEnvPairs`.
+  const env = pointedAtProxy(repaired);
+  if ((restored.length > 0 || env !== repaired) && options !== undefined) {
     args[optionsIndex] = { ...options, env };
   }
   return restored;

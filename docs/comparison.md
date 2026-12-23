@@ -78,38 +78,45 @@ set those against.
 
 ## Runtime permissions — `node --permission`, Deno's flags
 
-|                        | the runtime's own                                                                                                                                   | dephawk                                                                                                                   |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| who it decides for     | the process                                                                                                                                         | the package, and under it (`--harden`, `--sandbox`) the process                                                           |
-| against malicious code | Node: no guarantee, by its own documentation — existing file descriptors and symbolic links are listed limits. Deno: a real sandbox for the process | `--sandbox` is the kernel's: a symlink to a secret is refused like the secret ([e2e](../test/e2e/os-sandbox.e2e.test.ts)) |
-| a spawned program      | Node: allowed or not, then unconfined. Deno: likewise                                                                                               | inside the same sandbox                                                                                                   |
-| network by host        | Deno: `--allow-net=<hosts>`, for the process. Node: all or nothing                                                                                  | per package in the policy; at the kernel layer, all or loopback                                                           |
-| says which dependency  | no                                                                                                                                                  | yes                                                                                                                       |
+|                        | the runtime's own                                                                                                                                   | dephawk                                                                                                                                                                              |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| who it decides for     | the process                                                                                                                                         | the package, and under it (`--harden`, `--sandbox`) the process                                                                                                                      |
+| against malicious code | Node: no guarantee, by its own documentation — existing file descriptors and symbolic links are listed limits. Deno: a real sandbox for the process | `--sandbox` is the kernel's: a symlink to a secret is refused like the secret ([e2e](../test/e2e/os-sandbox.e2e.test.ts))                                                            |
+| a spawned program      | Node: allowed or not, then unconfined. Deno: likewise                                                                                               | inside the same sandbox                                                                                                                                                              |
+| network by host        | Deno: `--allow-net=<hosts>`, for the process. Node: all or nothing                                                                                  | per package in the policy; under `--sandbox`, the union of those hosts for the whole tree, spawned programs and native code included ([e2e](../test/e2e/sandbox-egress.e2e.test.ts)) |
+| says which dependency  | no                                                                                                                                                  | yes                                                                                                                                                                                  |
 
 **Ahead:** the package's name, and a layer that holds where Node says its own
 does not.
-**Behind:** Deno's per-host network rule is enforced by Deno for the whole
-process, native calls included. dephawk's per-host rule is enforced in
-JavaScript; its kernel layer cannot tell hosts apart.
+**Behind:** nothing on this table since `--sandbox` went by host — with one
+difference in kind: Deno checks the host inside the runtime, so it sees every
+call Deno makes; dephawk's kernel layer sees connections, through a proxy that
+judges names, and does not carry UDP.
 
 ## Harden-Runner
 
 An agent on the CI runner that watches the job at the kernel and can restrict
 which hosts it reaches.
 
-|                                             | Harden-Runner                   | dephawk                                               |
-| ------------------------------------------- | ------------------------------- | ----------------------------------------------------- |
-| where it runs                               | GitHub Actions runners          | anywhere Node runs: a laptop, any CI                  |
-| network by host, enforced below the process | yes                             | no — `--sandbox` closes the network or leaves it open |
-| credential stores hidden from the job       | not its job                     | yes, by the kernel                                    |
-| writes confined                             | detects changes to source files | confined to the project and temp                      |
-| says which dependency                       | no — which step of the workflow | yes                                                   |
-| baseline of normal behaviour                | yes, across runs                | `--record` / `--replay`, per repository               |
+|                                             | Harden-Runner                           | dephawk                                                                                                                                      |
+| ------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| where it runs                               | GitHub Actions runners                  | anywhere Node runs: a laptop, any CI                                                                                                         |
+| network by host, enforced below the process | yes                                     | yes — the kernel closes the network, and a proxy outside the sandbox passes only the hosts the policy grants; for an install, its registries |
+| how the list of hosts is made               | learned from earlier runs, then written | already there: the policy's `net.connect`, plus the registries the install is configured with                                                |
+| sees inside TLS                             | optionally, on its paid tier            | no                                                                                                                                           |
+| DNS and UDP exfiltration                    | DNS is monitored                        | no name resolves inside the sandbox and no UDP leaves it; neither is inspected                                                               |
+| credential stores hidden from the job       | not its job                             | yes, by the kernel                                                                                                                           |
+| writes confined                             | detects changes to source files         | confined to the project and temp                                                                                                             |
+| says which dependency                       | no — which step of the workflow         | yes                                                                                                                                          |
+| baseline of normal behaviour                | yes, across runs                        | `--record` / `--replay`, per repository                                                                                                      |
 
 **Ahead:** attribution, the developer's machine, credentials out of reach.
-**Behind:** egress by host at the kernel layer. This is the one gap on this
-page that is a matter of building it: a proxy outside the sandbox that only
-passes the hosts the policy grants. Not built.
+**Behind:** it is a proxy on names, not an agent in the kernel: it does not
+look inside TLS, so a granted host that fronts many tenants is a way out, and
+a program that neither is JavaScript nor honours `HTTPS_PROXY` is cut off
+rather than filtered. Harden-Runner also correlates each connection with the
+workflow step and keeps the history in a service; dephawk prints a summary and
+stops there.
 
 ## Where dephawk is still weaker than all of them
 

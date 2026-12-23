@@ -16,6 +16,8 @@ export default defineConfig({
     index: 'src/index.ts',
     register: 'src/register.ts',
     cli: 'src/cli.ts',
+    // Run inside a Linux sandbox, in front of the command: see the file.
+    'egress-bridge': 'src/egress-bridge.ts',
   },
   format: ['esm'],
   target: 'node20',

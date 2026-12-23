@@ -131,10 +131,13 @@ export function captureMonitoringEnv(
 
   const requires = [...options.matchAll(DENO_REQUIRE_FLAG)].map((match) => match[0]);
   // `node --import dephawk/register app.js`: nothing put the preload into
-  // `NODE_OPTIONS`, and a `deno` child still has to find it there.
-  if (registerUrl !== undefined && requires.length === 0) {
+  // `NODE_OPTIONS`, and a `deno` child still has to find it there. Asked for
+  // by its own path, not by "is there one already": a `--require` of some
+  // other file that happens to be called `deno-preload.cjs` is not dephawk's,
+  // and must not be the reason dephawk's is left out.
+  if (registerUrl !== undefined) {
     const own = denoRequireFragment(registerUrl);
-    if (own !== null) {
+    if (own !== null && !requires.includes(own)) {
       requires.push(own);
     }
   }

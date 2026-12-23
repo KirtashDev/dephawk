@@ -1,4 +1,5 @@
 import type { CapabilityInterceptor, Disposable } from '../../application/ports.js';
+import { isLoopbackHost, tunnelRequest } from '../../domain/egress.js';
 import { extractHost } from '../../domain/host.js';
 import { isInternalTarget } from '../../domain/threat.js';
 import {
@@ -7,16 +8,19 @@ import {
   patchMethod,
   prototypeOf,
   restorer,
+  type AnyFn,
   type RecordFn,
   loadBuiltin,
 } from './support.js';
 import { runWithCauses } from '../attribution/scheduling-context.js';
 import { datagramHandle } from './egress-core.js';
 import { inspectDatagram } from './egress.interceptor.js';
+import { egressEndpoint, egressRefusal, goesThroughProxy } from './egress-tunnel.js';
 import { noteDatagramSender, noteHandle, noteSocket } from './taint.js';
 
 const net = loadBuiltin('node:net');
 const dgram = loadBuiltin('node:dgram');
+const tls = loadBuiltin('node:tls');
 
 /**
  * Intercepts raw transport-level egress that bypasses the `http`/`https`/`fetch`
@@ -61,6 +65,22 @@ export class SocketInterceptor implements CapabilityInterceptor {
       this.patch(proto, 'send', describeDatagram, record, restores, false);
     }
 
+    // Under `--sandbox` with hosts granted: TLS goes out over a plain socket
+    // that has already been taken to the egress proxy (see `tunnelTls`).
+    if (egressEndpoint() !== null) {
+      const restore = patchMethod(
+        tls as Record<string, unknown>,
+        'connect',
+        (original) =>
+          function (this: unknown, ...args: unknown[]): unknown {
+            return tunnelTls(original as (...a: unknown[]) => unknown, this, args);
+          },
+      );
+      if (restore) {
+        restores.push(restore);
+      }
+    }
+
     return restorer(restores);
   }
 
@@ -91,11 +111,29 @@ export class SocketInterceptor implements CapabilityInterceptor {
           if (!decision.allow) {
             throw blockedError(`socket connection to ${detail}`, decision.reason);
           }
+          // Under the OS sandbox, the way to a host that is not this machine
+          // is through dephawk's proxy.
+          const through = watchResolved ? proxied(this, args) : null;
+          if (through !== null) {
+            const refusal = egressRefusal(through.host, through.port);
+            if (refusal !== null) {
+              // Refused the way a connection the kernel turned down is: on the
+              // socket, a tick later.
+              const socket = this as { destroy?: (error: Error) => void };
+              process.nextTick(() => socket.destroy?.(refusal));
+              announceRefusal(original as AnyFn, through);
+              return this;
+            }
+          }
           if (watchResolved) {
             // Who pointed this socket where: what a later write to it is
             // attributed to when the writer is no longer on the stack.
             noteSocket(this, detail, rawStack);
-            guardResolver(args, detail, record);
+            if (through === null) {
+              guardResolver(args, detail, record);
+            } else {
+              retarget(args, through.endpoint);
+            }
           }
           if (key === 'send') {
             const sender = earlier ?? rawStack;
@@ -132,6 +170,14 @@ export class SocketInterceptor implements CapabilityInterceptor {
             } catch {
               /* a socket whose `_handle` is a throwing accessor */
             }
+          }
+          if (through !== null) {
+            // Queued behind the connection, in front of anything the caller
+            // writes: where this connection was going.
+            (this as { write(data: string, encoding: string): boolean }).write(
+              tunnelRequest(through.host, through.port),
+              'latin1',
+            );
           }
           return result;
         },
@@ -239,6 +285,211 @@ function guardResolver(args: unknown[], declaredDetail: string, record: RecordFn
   // `Socket.prototype.connect` a normalised array carrying a hidden marker
   // symbol, and rebuilding that array would drop it (→ `ERR_MISSING_ARGS`).
   container[0] = { ...(options as Record<string, unknown>), lookup: wrapped };
+}
+
+/** The host and port a `Socket.prototype.connect` call names; `null` for a path. */
+function streamTarget(args: readonly unknown[]): { host: string; port: number } | null {
+  const normalised = Array.isArray(args[0]) ? (args[0] as readonly unknown[]) : args;
+  const first = normalised[0];
+  let host: string | undefined;
+  let port: unknown;
+  if (typeof first === 'number') {
+    port = first;
+    host = normalised.slice(1).find((a): a is string => typeof a === 'string');
+  } else if (isObject(first)) {
+    if (typeof first['path'] === 'string') {
+      return null;
+    }
+    host = asString(first['host']);
+    port = first['port'];
+  } else {
+    return null;
+  }
+  const number = typeof port === 'string' ? Number(port) : port;
+  if (typeof number !== 'number' || !Number.isInteger(number) || number < 1) {
+    return null;
+  }
+  return { host: host ?? 'localhost', port: number };
+}
+
+/**
+ * Where this connect call has to be sent instead, when it is going somewhere
+ * the sandbox does not let a process reach by itself.
+ *
+ * Not a TLS socket connecting itself: what is written to one is encrypted, so
+ * the line that tells the proxy where to go cannot be put in front. Those are
+ * made over a plain socket instead ({@link tunnelTls}); one made some other
+ * way is left as it is, and the kernel refuses it.
+ */
+function proxied(
+  socket: unknown,
+  args: readonly unknown[],
+): { host: string; port: number; endpoint: { host: string; port: number } } | null {
+  const endpoint = egressEndpoint();
+  if (endpoint === null) {
+    return null;
+  }
+  const target = streamTarget(args);
+  if (target === null || !goesThroughProxy(target.host)) {
+    return null;
+  }
+  if (isObject(socket) && socket['encrypted'] === true) {
+    return null;
+  }
+  return { ...target, endpoint };
+}
+
+/**
+ * Tell the proxy about a connection that was refused here, before it was made:
+ * the proxy is what reports, at the end of the run, every host that was asked
+ * for and turned away. Asked the way any connection is, on a socket of
+ * dephawk's own; the proxy refuses it too, and writes it down.
+ */
+function announceRefusal(
+  original: AnyFn,
+  through: { host: string; port: number; endpoint: { host: string; port: number } },
+): void {
+  try {
+    const Socket = (net as { Socket: new () => object }).Socket;
+    const messenger = new Socket() as {
+      on(event: string, listener: () => void): void;
+      setTimeout(ms: number, listener: () => void): void;
+      end(data: string, encoding: string): void;
+      destroy(): void;
+    };
+    messenger.on('error', () => undefined);
+    messenger.setTimeout(3000, () => messenger.destroy());
+    original.call(messenger, {
+      host: through.endpoint.host,
+      port: through.endpoint.port,
+    });
+    messenger.end(tunnelRequest(through.host, through.port), 'latin1');
+  } catch {
+    /* the refusal itself has already been delivered */
+  }
+}
+
+/** Options that say where or how to connect, and so do not survive a detour. */
+const PLACE_OPTIONS: readonly string[] = [
+  'path',
+  'hostname',
+  'lookup',
+  'family',
+  'hints',
+  'localAddress',
+  'localPort',
+  'autoSelectFamily',
+  'autoSelectFamilyAttemptTimeout',
+];
+
+/** Point a connect call at `endpoint`, keeping everything else it asked for. */
+function retarget(args: unknown[], endpoint: { host: string; port: number }): void {
+  const normalised = Array.isArray(args[0]);
+  const container = normalised ? (args[0] as unknown[]) : args;
+  const first = container[0];
+  const options: Record<string, unknown> = isObject(first) ? { ...first } : {};
+  for (const name of PLACE_OPTIONS) {
+    delete options[name];
+  }
+  options['host'] = endpoint.host;
+  options['port'] = endpoint.port;
+  if (normalised) {
+    // In place: the array carries a hidden marker `net` looks for.
+    container[0] = options;
+    return;
+  }
+  const last = args[args.length - 1];
+  args.length = 0;
+  args.push(options);
+  if (typeof last === 'function') {
+    args.push(last);
+  }
+}
+
+/** Socket options a TLS connection passes down to the socket under it. */
+const CARRIED_OPTIONS: readonly string[] = [
+  'signal',
+  'allowHalfOpen',
+  'keepAlive',
+  'keepAliveInitialDelay',
+  'noDelay',
+];
+
+/**
+ * `tls.connect` under the sandbox: the TCP connection is made first, as a
+ * plain socket — which is recorded, judged and taken to the proxy like any
+ * other — and TLS is spoken over it. The same thing an HTTPS client does
+ * through any proxy, and the one way to have the destination said in clear
+ * before the handshake starts.
+ */
+function tunnelTls(
+  original: (...a: unknown[]) => unknown,
+  self: unknown,
+  args: unknown[],
+): unknown {
+  const first = args[0];
+  const options: Record<string, unknown> = {};
+  if (isObject(first)) {
+    Object.assign(options, first);
+  } else if (
+    typeof first === 'number' ||
+    (typeof first === 'string' && /^\d+$/.test(first))
+  ) {
+    options['port'] = Number(first);
+    if (typeof args[1] === 'string') {
+      options['host'] = args[1];
+    }
+  } else {
+    return original.apply(self, args); // a path, or nothing dephawk can read
+  }
+  if (!isObject(first)) {
+    const extra = isObject(args[1]) ? args[1] : isObject(args[2]) ? args[2] : null;
+    if (extra !== null) {
+      Object.assign(options, extra);
+    }
+  }
+  const host = asString(options['host']) ?? 'localhost';
+  const port = Number(options['port']);
+  if (
+    options['socket'] !== undefined ||
+    typeof options['path'] === 'string' ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    isLoopbackHost(host)
+  ) {
+    return original.apply(self, args);
+  }
+
+  const under: Record<string, unknown> = { host, port };
+  for (const name of CARRIED_OPTIONS) {
+    if (options[name] !== undefined) {
+      under[name] = options[name];
+    }
+  }
+  const plain = (net as { connect(options: object): unknown }).connect(under);
+  const callback = args[args.length - 1];
+  const secure = original.apply(
+    self,
+    typeof callback === 'function'
+      ? [{ ...options, socket: plain }, callback]
+      : [{ ...options, socket: plain }],
+  );
+  // What goes wrong on the socket underneath is the TLS socket's failure too.
+  // Node says so by itself; Bun leaves the error where nobody is listening.
+  if (isObject(plain) && isObject(secure)) {
+    (plain as { on(event: string, listener: (error: Error) => void): void }).on(
+      'error',
+      (error) => {
+        (secure as { destroy?: (error: Error) => void }).destroy?.(error);
+      },
+    );
+  }
+  // With a socket handed in, `tls` leaves its timeout to whoever made it.
+  const timeout = options['timeout'];
+  if (typeof timeout === 'number' && timeout > 0 && isObject(secure)) {
+    (secure as { setTimeout?: (ms: number) => void }).setTimeout?.(timeout);
+  }
+  return secure;
 }
 
 /** Describe a `Socket.prototype.connect` target from its polymorphic args. */

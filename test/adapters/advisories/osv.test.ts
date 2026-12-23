@@ -186,6 +186,34 @@ describe('findMalicious', () => {
         json: async () => ({ results: [] }),
       }),
     ],
+    [
+      'answers null for a package',
+      async () => ({ ok: true, status: 200, json: async () => ({ results: [null] }) }),
+    ],
+    [
+      'answers vulns that are not a list',
+      async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ results: [{ vulns: { id: 'MAL-2099-1' } }] }),
+      }),
+    ],
+    [
+      'answers an advisory with no id',
+      async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ results: [{ vulns: [{ modified: 'x' }] }] }),
+      }),
+    ],
+    [
+      'never stops handing out another page',
+      async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ results: [{ vulns: [], next_page_token: 'again' }] }),
+      }),
+    ],
   ])('throws rather than calling it clean when the feed %s', async (_what, respond) => {
     await expect(
       findMalicious([pkg('anything')], { fetch: respond as unknown as Fetch }),

@@ -99,6 +99,10 @@ case "${IN_SANDBOX:-false}" in
   true) args+=(--sandbox) ;;
   *) args+=(--sandbox-keep "$IN_SANDBOX") ;;
 esac
+# `sandbox-connect`: hosts the command itself may reach. dephawk validates them.
+if [ -n "${IN_SANDBOX_CONNECT:-}" ]; then
+  args+=(--sandbox-connect "$IN_SANDBOX_CONNECT")
+fi
 # `advisories`: true, or strict. Anything else is dephawk's to reject.
 case "${IN_ADVISORIES:-false}" in
   false | '') ;;

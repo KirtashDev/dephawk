@@ -3,6 +3,7 @@ import { buildMonitor } from './composition/build-monitor.js';
 import { JsonlSink } from './adapters/sink/jsonl-sink.js';
 import { ConsoleReporter } from './adapters/reporting/console-reporter.js';
 import { HtmlReporter } from './adapters/reporting/html-reporter.js';
+import { configureEgressTunnel } from './adapters/interceptors/egress-tunnel.js';
 import { beforeAbruptExit } from './adapters/interceptors/runtime-control.interceptor.js';
 import { FRAMES_ELIDED } from './adapters/interceptors/support.js';
 import type { Monitor } from './application/monitor.js';
@@ -36,6 +37,11 @@ if (globals[INSTALLED] !== true) {
         '`dephawk run` / `dephawk guard`, or set BUN_JSC_useTailCalls=false.\n',
     );
   }
+
+  // Under `--sandbox` with hosts granted: where the proxy is. Read first — it
+  // takes the proxy variables out of this process's environment, and nothing
+  // should have seen them there.
+  configureEgressTunnel(process.env);
 
   const policy = resolveEnvPolicy(process.env);
   const sinkPath = process.env['DEPHAWK_SINK'];

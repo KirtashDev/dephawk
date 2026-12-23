@@ -39,7 +39,9 @@ export function isProfilePath(path: string): boolean {
 export function seatbeltProfile(plan: SandboxPlan): string {
   const lines: string[] = ['(version 1)', '(allow default)'];
 
-  if (plan.network === 'loopback') {
+  if (plan.network !== 'open') {
+    // `hosts` is `loopback` to the kernel: the proxy that reaches the granted
+    // hosts is on loopback, and it is the proxy that tells one host from another.
     lines.push('(deny network-outbound)');
     lines.push('(allow network-outbound (remote ip "localhost:*"))');
     // Unix sockets a program makes for itself, in the places it may write.
@@ -59,6 +61,11 @@ export function seatbeltProfile(plan: SandboxPlan): string {
 
   for (const path of plan.hidden) {
     lines.push(`(deny file-read* file-write* network-outbound (subpath ${quote(path)}))`);
+  }
+  // …and after those, what a grant named inside a hidden store: readable, and
+  // the rest of the store still not.
+  for (const path of plan.revealed) {
+    lines.push(`(allow file-read* (subpath ${quote(path)}))`);
   }
   if (plan.keychain) {
     lines.push(

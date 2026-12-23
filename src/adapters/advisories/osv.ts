@@ -137,16 +137,19 @@ async function askBatch(
     const more: typeof pending = [];
     results.forEach((result: unknown, position) => {
       const entry = pending[position]!;
-      if (!isRecord(result)) {
-        return;
+      // An answer that is not in the shape the feed documents is not "nothing
+      // listed": it is no answer, and must not be read as a clean one.
+      const vulns = isRecord(result) ? result['vulns'] : null;
+      if (!isRecord(result) || (vulns !== undefined && !Array.isArray(vulns))) {
+        throw malformed(endpoint);
       }
-      const vulns = result['vulns'];
-      if (Array.isArray(vulns)) {
-        for (const vuln of vulns) {
-          const id = isRecord(vuln) ? vuln['id'] : undefined;
-          if (typeof id === 'string' && MALWARE_ID.test(id)) {
-            ids[entry.index]!.push(id);
-          }
+      for (const vuln of vulns ?? []) {
+        const id = isRecord(vuln) ? vuln['id'] : undefined;
+        if (typeof id !== 'string') {
+          throw malformed(endpoint);
+        }
+        if (MALWARE_ID.test(id)) {
+          ids[entry.index]!.push(id);
         }
       }
       const token = result['next_page_token'];
@@ -156,8 +159,18 @@ async function askBatch(
     });
     pending = more;
   }
+  if (pending.length > 0) {
+    // Still more to read after this many pages: what was read is part of an
+    // answer, and part of an answer cannot say "none listed".
+    throw new AdvisoryFeedError(
+      `${endpoint} had more than ${String(MAX_PAGES)} pages of advisories for one package — not read to the end`,
+    );
+  }
   return ids;
 }
+
+const malformed = (endpoint: string): AdvisoryFeedError =>
+  new AdvisoryFeedError(`${endpoint} answered in a shape this version does not know`);
 
 async function summaryOf(
   send: Fetch,

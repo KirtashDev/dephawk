@@ -116,11 +116,11 @@ Runs the whole process tree inside the operating system's own sandbox —
 on Linux — with rules **worked out from your policy**. Like `--harden`, it is
 the ceiling: what no package is granted is taken away from everything.
 
-|             | closed unless                                                                                   | then                                         |
-| ----------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| **secrets** | a package's `fs.read` reaches the store, or `--sandbox-read <path>`                             | that store is left open, whole               |
-| **network** | a package has `net.connect`, the command is an install (`guard`), or `--sandbox-keep network`   | the network is open to the process           |
-| **writes**  | a package's `fs.write` names the place, or `--sandbox-write <path>`, or `--sandbox-keep writes` | that directory is added to the writable ones |
+|             | closed unless                                                                                   | then                                                                                               |
+| ----------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| **secrets** | a package's `fs.read` names it, or `--sandbox-read <path>`                                      | what was named is left open: the store if the grant covers it, one file if it names one file       |
+| **network** | a package has `net.connect`, `--sandbox-connect <host>`, or the command is an install (`guard`) | **only those hosts** are reachable, through dephawk's proxy; `--sandbox-keep network` opens it all |
+| **writes**  | a package's `fs.write` names the place, or `--sandbox-write <path>`, or `--sandbox-keep writes` | that path is added to the writable ones                                                            |
 
 - **Secrets** are the places credentials live: `~/.ssh`, `~/.aws`, `~/.gnupg`,
   `~/.kube`, `~/.docker`, `~/.config/gcloud`, `~/.config/gh`, `~/.npmrc`,
@@ -130,21 +130,114 @@ the ceiling: what no package is granted is taken away from everything.
   the `ssh-agent` socket, the Docker socket, on Linux the keyring and session
   bus, on macOS the keychain service itself. The list is `SECRET_STORES` in
   [`src/domain/os-sandbox.ts`](../src/domain/os-sandbox.ts).
-- **Network** closed means loopback only: no connection leaves the machine,
-  and no name is resolved.
+  A grant for one file inside a store — `~/.ssh/known_hosts`,
+  `~/.aws/config` — opens that file and leaves the keys beside it hidden.
+- **Network** is closed by the kernel to everything but this machine. What is
+  granted goes out through a proxy dephawk runs outside the sandbox — see
+  [the network, by host](#the-network-by-host) below. With nothing granted, no
+  connection leaves the machine and no name is resolved.
 - **Writes** are confined to the project directory and temporary directories;
   for an install, the package managers' caches too. dephawk's own policy file
   and `--replay` baseline are read-only even though they sit in the project.
 
 What it does is printed before the run, along with what was left open and
-which grant opened it.
+which grant opened it. A grant the kernel cannot be given exactly — `/srv/cache/tmp-*`
+is the start of a name, and a sandbox is given paths — is listed as `in part`,
+with what was opened for it. The home directory is never what gets opened for
+one: `~/.npm*` makes `~/.npm` writable, not `~`.
+
+### The network, by host
+
+```bash
+dephawk run --enforce --sandbox node server.js      # the hosts the policy grants
+dephawk run --sandbox-connect api.example.com,*.example.net node server.js
+dephawk guard --sandbox npm ci                      # the registries, and nothing else
+```
+
+```
+dephawk: sandboxed by the OS (sandbox-exec) — the whole process tree, your own code included:
+           network  loopback, and only api.stripe.com, *.sentry.io — through dephawk's proxy, by name
+```
+
+The kernel closes the network. dephawk — the process that started the sandbox,
+and so outside it — runs a proxy on loopback that connects only to:
+
+- every host a package is granted with `net.connect` in the policy;
+- what you add for your own code with `--sandbox-connect` (which turns
+  `--sandbox` on);
+- for `guard`, the registries the install uses: the public ones, the ones in
+  `.npmrc` / `.yarnrc.yml` and the environment, and the hosts the lockfile
+  says its packages come from.
+
+Everything in the tree gets the same list: the kernel cannot tell packages
+apart, so what it enforces is the union. **Which package** may reach which host
+is still dephawk's policy, and still reported per package — the two layers
+answer different questions, and now both answer "which host".
+
+How a connection gets to the proxy:
+
+- **JavaScript** (Node, Bun, Deno — `http`, `https`, `fetch`, `net`, `tls`,
+  WebSockets, a database driver): dephawk takes the connection there itself.
+  Nothing to configure, no proxy support needed in the library, and the report
+  names the real host and the package that asked, not the proxy.
+- **Everything else** (`curl`, `git`, a Python script, a native addon that
+  honours `HTTPS_PROXY`): through the standard proxy variables, set for the
+  tree.
+- **A program that connects on its own and ignores them:** refused by the
+  kernel. That is the guarantee — the only way out is the proxy, and the proxy
+  only goes where it was told.
+
+The proxy decides on the **name**, resolves it once, and connects to the
+address it resolved — so the name that was judged is the one that is reached.
+A granted name that resolves to a private or link-local address (`169.254.169.254`,
+`10.0.0.5`) is refused: that is the shape of a DNS rebinding. To say a name
+really is internal, pin it: `--sandbox-connect db.internal=10.0.0.5`.
+
+A refusal reads like one, in the program that asked:
+
+```
+Error: connect EPERM evil.example:443 — dephawk sandbox: evil.example is not among the hosts
+this run may reach (grant it with net.connect in the policy, or --sandbox-connect evil.example)
+```
+
+and the run ends with what was reached and what was not:
+
+```
+dephawk: sandbox network — reached registry.npmjs.org ×212
+dephawk: sandbox network — REFUSED evil.example:443 ×1: evil.example is not among the hosts this run may reach
+```
+
+If the machine itself needs a proxy to get out (`HTTPS_PROXY=http://proxy.corp:3128`),
+dephawk's proxy goes out through it. A SOCKS or HTTPS upstream is not
+supported: `--sandbox` says so and does not start.
+
+**What this does not do** — each of these is a limit, not a hole in the list:
+
+- **It does not look inside TLS.** The proxy sees `CONNECT api.example.com:443`
+  and nothing after. A granted host that is a shared front (a CDN, a cloud
+  storage endpoint, `api.github.com`) can carry data to an account that is not
+  yours. Grant narrow hosts.
+- **DNS is the proxy's.** Inside the sandbox no name resolves. Code that
+  resolves for itself and connects by address (`dns.resolveSrv` for
+  `mongodb+srv://`, a custom resolver) gets nothing: grant the addresses, or
+  keep the network.
+- **No UDP**, so no QUIC/HTTP3 and no DNS tunnel either.
+- **Loopback stays open on macOS** — including the proxy's own port, to every
+  process on the machine while the run lasts. It reaches only the hosts
+  listed.
+- **Proxies configured in `.npmrc`** (`proxy=`, `https-proxy=`) are not read;
+  the environment's are.
+- **Bun and Deno see the proxy variables** (their `fetch` needs them). On Node
+  they are hidden from the process and handed only to its children, so a
+  library does not start talking to the proxy by hand.
 
 **Stops**, in observe mode as well, and whatever does the asking — JavaScript,
 a native addon, a spawned `cat` or `curl`, a route dephawk has no hook on:
 
 - reading or writing a hidden store, including through a symlink (the kernel
   checks the file a path resolves to);
-- connecting anywhere but this machine, when the network is closed;
+- connecting anywhere but this machine and the hosts that were granted —
+  whether by `fetch`, a raw socket, a native addon or `curl`;
 - writing outside the writable directories — a `~/.zshrc` line, a
   `LaunchAgent`, a planted binary on `PATH`;
 - rewriting dephawk's policy for the next run.
@@ -159,11 +252,18 @@ tried.
   stores, not opened for an allowlist: your source, the project's own `.env`,
   the rest of your home directory are readable. Those are a per-package
   question, and dephawk's.
-- **A host you did not mean.** A kernel sandbox cannot tell packages apart, and
-  these two cannot filter by hostname. Once one package is granted a
-  connection the network is open to the process, and _which_ host is decided by
-  dephawk, in JavaScript. For a per-host guarantee that holds against native
-  code, put an allowlisting egress proxy outside (below).
+- **One package using another's host.** The list of hosts is the union of
+  every grant, for the whole tree. That `pg` may reach the database does not
+  stop `left-pad` reaching it at the kernel layer; dephawk's policy does that,
+  per package, in JavaScript.
+- **Other processes' files through `/proc`**, on a Linux where the sandbox
+  cannot have a process namespace of its own (inside most containers). Where
+  it can, it does; where it cannot, the notice says so.
+- **Typing into the terminal it shares** (`TIOCSTI`), on Linux kernels before
+  6.2 or with `dev.tty.legacy_tiocsti=1`. A CI job has no terminal.
+- **Abstract unix sockets on Linux when the network is kept** — the session
+  bus, a keyring daemon: they are names, not files, and cannot be hidden by
+  path. The notice lists them.
 - **What is on loopback.** A database or a Docker API listening on
   `127.0.0.1` is reachable on macOS. (On Linux the sandbox gets a loopback of
   its own, so those are _not_ reachable — which closes it, and breaks a test
@@ -202,7 +302,7 @@ that forbids another — the command is not run.
 
 | to guarantee                                       | use                                                                  | what it gives up                                     |
 | -------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------- |
-| nothing leaves except to named hosts               | a container or VM with no route out but an allowlisting egress proxy | per-package detail: the proxy sees the process       |
+| a look inside TLS, or egress rules for UDP         | a container or VM with no route out but an inspecting egress proxy   | per-package detail: the proxy sees the process       |
 | no new programs, no privilege, a syscall allowlist | `--cap-drop ALL --security-opt no-new-privileges`, a seccomp profile | —                                                    |
 | a record of what native code did                   | an eBPF or ptrace observer (Falco, Tetragon, `strace -f`)            | attribution: it sees syscalls of a pid, not packages |
 | isolation from the kernel itself                   | a VM (Firecracker, gVisor)                                           | startup time                                         |

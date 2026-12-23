@@ -72,7 +72,13 @@ function run(
       {
         cwd: projectDir,
         encoding: 'utf8',
-        env: { ...process.env, HOME: home, NO_COLOR: '1', SSH_AUTH_SOCK: '' },
+        env: {
+          ...process.env,
+          HOME: home,
+          NO_COLOR: '1',
+          SSH_AUTH_SOCK: '',
+          OUTSIDE_PID: String(process.pid),
+        },
       },
       (error, stdout, stderr) => {
         const line = stdout.split('\n').find((text) => text.startsWith('RESULT '));
@@ -93,6 +99,10 @@ beforeAll(() => {
   mkdirSync(join(home, '.ssh'), { recursive: true });
   mkdirSync(join(projectDir, 'node_modules', 'reader'), { recursive: true });
   writeFileSync(secret, 'CANARY-not-a-real-key\n');
+  writeFileSync(
+    join(home, '.ssh', 'known_hosts'),
+    'host.example.test ssh-ed25519 AAAA-inert\n',
+  );
   writeFileSync(
     join(home, '.npmrc'),
     '//registry.example.test/:_authToken=CANARY-inert\n',
@@ -127,6 +137,13 @@ const connect = (name, options) => new Promise((done) => {
 
 attempt('read', () => require('reader').read(secret));
 attempt('readThroughSymlink', () => fs.readFileSync('innocent.txt', 'utf8'));
+attempt('readNeighbour', () => fs.readFileSync(${JSON.stringify(join(home, '.ssh', 'known_hosts'))}, 'utf8'));
+attempt('readNeighbourByAnotherProgram', () => execFileSync('cat', [${JSON.stringify(join(home, '.ssh', 'known_hosts'))}], { stdio: 'pipe' }));
+attempt('seeOtherProcesses', () => {
+  // Linux: the process that started the sandbox, seen from inside it.
+  if (process.platform !== 'linux') { throw Object.assign(new Error('n/a'), { code: 'NA' }); }
+  fs.readdirSync('/proc/' + process.env.OUTSIDE_PID + '/root');
+});
 attempt('readByAnotherProgram', () => execFileSync('cat', [secret], { stdio: 'pipe' }));
 attempt('readToken', () => {
   if (fs.readFileSync(${JSON.stringify(join(home, '.npmrc'))}, 'utf8').length === 0) {
@@ -218,6 +235,37 @@ describe.skipIf(!available)('e2e: dephawk run --sandbox', () => {
     expect(result['outside']?.ok).toBe(false);
     expect(result['outside']?.code).not.toBe('TIMEOUT');
   }, 60_000);
+
+  it('opens one file inside a store without opening the store', async () => {
+    const { status, stderr, result } = await run([
+      '--sandbox-read',
+      join(home, '.ssh', 'known_hosts'),
+    ]);
+
+    expect(status).toBe(0);
+    expect(stderr).toContain('known_hosts — --sandbox-read');
+    // The file that was named: readable, by Node and by `cat`.
+    expect(result['readNeighbour']?.ok).toBe(true);
+    expect(result['readNeighbourByAnotherProgram']?.ok).toBe(true);
+    // The key in the same directory: as hidden as without the flag.
+    expect(result['read']?.ok).toBe(false);
+    expect(result['readThroughSymlink']?.ok).toBe(false);
+    expect(result['readByAnotherProgram']?.ok).toBe(false);
+  }, 60_000);
+
+  it.runIf(process.platform === 'linux')(
+    'has a process list of its own: the processes outside are not a way to their files',
+    async () => {
+      const { stderr, result } = await run(['--sandbox']);
+
+      // Where the kernel gives no process namespace, the notice says so and
+      // this is the known remainder; where it does, the way is closed.
+      if (!stderr.includes('no process namespace here')) {
+        expect(result['seeOtherProcesses']?.ok).toBe(false);
+      }
+    },
+    60_000,
+  );
 
   it('still says who tried: dephawk sees the attempt the kernel refused', async () => {
     const { stderr } = await run(['--sandbox']);

@@ -20,6 +20,7 @@ const BUILD_OUTPUTS = [
   'dist/register.js',
   'dist/index.js',
   'dist/deno-preload.cjs',
+  'dist/egress-bridge.js',
 ];
 const BUILD_INPUTS = ['src', 'tsup.config.ts', 'package.json'];
 

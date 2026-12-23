@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   AdvisoryFeedError,
@@ -11,8 +12,10 @@ import {
   BINARY_LOCKFILES,
   isPublicPackage,
   LOCKFILES,
-  parseLockfile,
+  privateRegistries,
+  readLockfile,
   type LockedPackage,
+  type PrivateRegistries,
 } from '../domain/lockfile.js';
 import { stripControlChars } from '../domain/redact.js';
 
@@ -37,6 +40,8 @@ export interface AdvisoryGateOptions {
   readonly endpoint?: string;
   /** Scopes (`@acme`) and names never sent to the feed. */
   readonly privateScopes?: readonly string[];
+  /** Registries the settings call private: their packages are not sent either. */
+  readonly privateRegistries?: PrivateRegistries;
   readonly write?: (text: string) => void;
   readonly fetch?: Fetch;
 }
@@ -47,12 +52,15 @@ export interface Locked {
   readonly files: readonly string[];
   /** Lockfiles present that cannot be read (Bun's binary one). */
   readonly unreadable: readonly string[];
+  /** Lockfiles that are there and could not be followed: nothing of theirs was checked. */
+  readonly unparsed: readonly string[];
 }
 
 /** Everything the lockfiles in `directory` pin. */
 export function readLockfiles(directory: string): Locked {
   const packages = new Map<string, LockedPackage>();
   const files: string[] = [];
+  const unparsed: string[] = [];
   for (const file of LOCKFILES) {
     const path = join(directory, file);
     if (!existsSync(path)) {
@@ -65,14 +73,40 @@ export function readLockfiles(directory: string): Locked {
       continue;
     }
     files.push(file);
-    for (const pkg of parseLockfile(file, text)) {
+    const read = readLockfile(file, text);
+    if (!read.understood) {
+      unparsed.push(file);
+    }
+    for (const pkg of read.packages) {
       packages.set(`${pkg.name}@${pkg.version}`, pkg);
     }
   }
   const unreadable = BINARY_LOCKFILES.filter(
     (file) => existsSync(join(directory, file)) && !files.includes('bun.lock'),
   );
-  return { packages: [...packages.values()], files, unreadable };
+  return { packages: [...packages.values()], files, unreadable, unparsed };
+}
+
+/** Which registries the settings here call private (see `privateRegistries`). */
+export function privateRegistriesHere(
+  directory: string,
+  env: NodeJS.ProcessEnv,
+): PrivateRegistries {
+  const home = env['HOME'] ?? homedir();
+  const configs: string[] = [];
+  for (const path of [
+    join(directory, '.npmrc'),
+    join(directory, '.yarnrc.yml'),
+    join(home, '.npmrc'),
+    join(home, '.yarnrc.yml'),
+  ]) {
+    try {
+      configs.push(readFileSync(path, 'utf8'));
+    } catch {
+      // not there
+    }
+  }
+  return privateRegistries(configs, env);
 }
 
 /**
@@ -99,7 +133,7 @@ export async function checkAdvisories(
     options.write ?? ((text: string): void => void process.stderr.write(text));
   const endpoint = options.endpoint ?? OSV_ENDPOINT;
   const askable = packages.filter((pkg) =>
-    isPublicPackage(pkg, options.privateScopes ?? []),
+    isPublicPackage(pkg, options.privateScopes ?? [], options.privateRegistries),
   );
   if (askable.length === 0) {
     return { outcome: 'clear', malicious: [] };
