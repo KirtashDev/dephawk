@@ -767,9 +767,14 @@ runtime supply-chain monitor](docs/attacking-dephawk.md)** is the write-up of
 attacking dephawk with its own threat model in hand — a one-line attribution
 bypass, a writable audit log, and monitoring that could simply be declined.
 That habit is now a test suite: **[the red-team matrix](docs/red-team.md)** is
-65 ways around dephawk, each run inside a dependency under `--enforce` on Node,
+66 ways around dephawk, each run inside a dependency under `--enforce` on Node,
 Bun and Deno in CI, with the gaps that remain declared rather than omitted
 (`npm run red-team`).
+
+**Next to other tools.** Install firewalls, LavaMoat, the runtimes' own
+permissions and kernel-level CI agents each answer a different question.
+[`docs/comparison.md`](docs/comparison.md) sets dephawk beside each one: where
+it does something they do not, where it is level, and where it is behind.
 
 ## Programmatic API
 

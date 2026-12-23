@@ -70,6 +70,9 @@ true`. ([`docs/adr/0015`](docs/adr/0015-known-malware-before-the-install.md))
 
 ### Changed
 
+- **`docs/comparison.md`**: dephawk beside install firewalls, LavaMoat, the
+  runtimes' permission systems and Harden-Runner — ahead, level and behind,
+  with dephawk's side linked to the tests that assert it.
 - **`--harden` is described as what it is.** The documentation said the
   runtime "refuses in native code" and stopped there. Node states that its
   permission model gives no security guarantee against malicious code, and
