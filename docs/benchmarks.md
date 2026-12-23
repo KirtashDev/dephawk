@@ -20,26 +20,35 @@ to the shared file as it happens).
 
 ## What it measured
 
-Apple M-series, macOS, 2026-12-23. One machine, one run: read these as orders
-of magnitude, and re-run on yours before quoting them.
+Apple M-series, macOS, 2026-12-23, with all 21 interceptors installed. The
+machine was not idle, so each figure is the better of two runs: read these as
+orders of magnitude, and re-run on yours before quoting them.
 
 | metric                | Node 24.19        | Bun 1.4           | Deno 2.9          |
 | --------------------- | ----------------- | ----------------- | ----------------- |
-| cold start            | 26 ms → 87 ms     | 10 ms → 37 ms     | 32 ms → 49 ms     |
-| `fs.read`, mundane    | 13.0 µs → 48.2 µs | 12.6 µs → 31.6 µs | 14.0 µs → 34.6 µs |
-| `fs.exists`           | 761 ns → 800 ns   | 653 ns → 702 ns   | 729 ns → 868 ns   |
-| `env` read, mundane   | 176 ns → 290 ns   | 3 ns → 92 ns      | 230 ns → 462 ns   |
-| `env` read, recorded  | 169 ns → 21.0 µs  | 13 ns → 8.3 µs    | 268 ns → 77.7 µs  |
-| `promise.then`        | 91 ns → 129 ns    | 71 ns → 176 ns    | 73 ns → 450 ns    |
-| `setImmediate`        | 13.6 µs → 14.4 µs | 0.9 µs → 0.6 µs   | 1.1 µs → 1.4 µs   |
-| HTTP loopback request | 176 µs → 251 µs   | 147 µs → 362 µs   | 197 µs → 728 µs   |
-| socket write, 64 B    | 1.2 µs → 1.8 µs   | 3.5 µs → 4.4 µs   | 1.5 µs → 1.6 µs   |
-| socket write, 64 KiB  | 19 µs → 48 µs     | 24 µs → 37 µs     | 24 µs → 38 µs     |
-| …the same as a string | 26 µs → 94 µs     | 18 µs → 53 µs     | 29 µs → 85 µs     |
-| RSS                   | 71 MB → 94 MB     | 53 MB → 85 MB     | 76 MB → 132 MB    |
+| cold start            | 26 ms → 86 ms     | 9 ms → 42 ms      | 30 ms → 53 ms     |
+| `fs.read`, mundane    | 13.1 µs → 46.9 µs | 12.1 µs → 27.6 µs | 13.8 µs → 30.7 µs |
+| `fs.exists`           | 765 ns → 768 ns   | 644 ns → 646 ns   | 734 ns → 697 ns   |
+| `env` read, mundane   | 177 ns → 273 ns   | 3 ns → 54 ns      | 233 ns → 308 ns   |
+| `env` read, recorded  | 180 ns → 24.2 µs  | 10 ns → 8.2 µs    | 273 ns → 80.0 µs  |
+| `promise.then`        | 89 ns → 141 ns    | 69 ns → 169 ns    | 80 ns → 124 ns    |
+| `setImmediate`        | 13.7 µs → 13.5 µs | 0.7 µs → 0.8 µs   | 1.1 µs → 1.1 µs   |
+| HTTP loopback request | 180 µs → 252 µs   | 139 µs → 201 µs   | 222 µs → 387 µs   |
+| socket write, 64 B    | 1.5 µs → 2.0 µs   | 2.3 µs → 3.1 µs   | 1.4 µs → 1.6 µs   |
+| socket write, 64 KiB  | 20 µs → 43 µs     | 16 µs → 27 µs     | 24 µs → 35 µs     |
+| …the same as a string | 26 µs → 88 µs     | 14 µs → 40 µs     | 29 µs → 76 µs     |
+| heap used             | 5.4 MB → 11.1 MB  | 11 MB → 16 MB     | 7.4 MB → 12.5 MB  |
 
 Bare → standalone. The guard sink adds a synchronous append per recorded event
-(about 7 µs on Node) and nothing to a call that records nothing.
+(about 5 µs on Node) and nothing to a call that records nothing.
+
+**Memory.** dephawk holds about 6 MB of JavaScript heap on every runtime: its
+bundle, the built-ins it keeps, and the fingerprint index. Resident memory is
+harder to pin to it — the workload's own 64 KiB buffers move RSS by more than
+dephawk does on Node (177 MB bare, 169 MB monitored in one run; 206 and 183 in
+the next) — while Bun and Deno showed 40–60 MB more with dephawk attached, most
+of it the runtime's Node compatibility layer being loaded when it otherwise
+would not be.
 
 ## Reading it
 
@@ -59,7 +68,7 @@ the directory being swapped for a symlink afterwards, which turns a
 microsecond-wide race into a reliable bypass. A build that reads 20,000 files
 through a dependency pays well under a second for this.
 
-**A recorded call is ~20 µs, and about half of that is the stack.** Capturing
+**A recorded call is ~25 µs, and about half of that is the stack.** Capturing
 and formatting the stack is what attribution is made of; the rest —
 attributing, redacting, building the event — is remembered for inputs already
 seen, which took a third off the figure before it. A dependency does not record

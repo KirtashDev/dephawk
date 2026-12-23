@@ -16,6 +16,19 @@ native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
 
 ### Security
 
+- **Awaiting a dependency vouched for it** (Node, Deno). V8's async stack
+  frames name whoever is _waiting_ on a promise, and dephawk read them as
+  callers. An application that wrote `await dep.load()` was on the stack of
+  every promise reaction the dependency arranged, so
+  `Promise.resolve(path).then(fs.readFileSync)` — no synchronous frame of the
+  dependency's — was attributed to the application and **allowed under
+  `--enforce`**. Async frames are no longer part of the stack attribution
+  reads; such a call is unknown, and named by where `.then` was called. Found
+  by the red-team suite.
+- **Workers on Bun were not monitored.** Bun ignores `execArgv` for a worker
+  and `BUN_OPTIONS` does not reach threads, so anything a dependency did in a
+  worker went unseen. dephawk's register entry is now added to the worker's
+  own `preload` option.
 - **The exit listeners were an off switch.** dephawk reported on exit from
   listeners on `process`, and they called `monitor.stop()` first.
   `process.listeners('exit')` hands a listener to any code that asks, so a
@@ -71,6 +84,9 @@ native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
   - **`bun:ffi`** (and `Bun.FFI`): binding a library is `process.native`,
     reading memory at a raw address is `process.memory`. On Bun this was a way
     to call anything in libc with nothing in the report.
+- **`harden` input on the GitHub Action** — `harden: true`, or the classes your
+  own code needs kept (`harden: spawn`). For `subcommand: run` on a program of
+  yours; a package manager has to spawn.
 - **A red-team suite** (`npm run red-team`, `test/red-team/`). 53 ways around
   dephawk, each a few lines run inside a dependency under `--enforce` — forged
   and frozen stacks, deferred and engine-made calls, links and copies and raw
@@ -162,19 +178,6 @@ native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
 
 ### Fixed
 
-- **Awaiting a dependency vouched for it** (Node, Deno). V8's async stack
-  frames name whoever is _waiting_ on a promise, and dephawk read them as
-  callers. An application that wrote `await dep.load()` was on the stack of
-  every promise reaction the dependency arranged, so
-  `Promise.resolve(path).then(fs.readFileSync)` — no synchronous frame of the
-  dependency's — was attributed to the application and **allowed under
-  `--enforce`**. Async frames are no longer part of the stack attribution
-  reads; such a call is unknown, and named by where `.then` was called. Found
-  by the red-team suite.
-- **Workers on Bun were not monitored.** Bun ignores `execArgv` for a worker
-  and `BUN_OPTIONS` does not reach threads, so anything a dependency did in a
-  worker went unseen. dephawk's register entry is now added to the worker's
-  own `preload` option.
 - **On Deno a worker created with options did not start**: monitoring was put
   back into its `execArgv` as `--import`, which Deno rejects. Deno workers are
   now left as they are — and documented as unmonitored.
@@ -209,6 +212,13 @@ native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
 
 ### Changed
 
+- **Deno is described as visibility, not a boundary.** The README called it
+  "attributed and enforceable"; three things there are structurally out of
+  reach (an ES module's named import of a `node:` built-in, `deno` children,
+  workers) and are now stated, with Deno's permission flags as the boundary.
+- **`docs/benchmarks.md` re-measured** with all 21 interceptors: cold start
+  26 → 86 ms on Node, 9 → 42 ms on Bun, 30 → 53 ms on Deno; about 6 MB of heap
+  on each; a recorded call ~25 µs on Node.
 - **An outbound write is scanned, at about half a nanosecond per byte.** See
   [`docs/benchmarks.md`](docs/benchmarks.md) for what that is on each runtime.
   Nothing is scanned in a process that holds no secret dephawk knows of.
