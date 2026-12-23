@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+import { sandboxCommand, sandboxNotice } from './composition/os-sandbox.js';
+import {
+  isSandboxKeep,
+  SANDBOX_KEEPABLE,
+  type SandboxKeep,
+} from './domain/os-sandbox.js';
 import {
   checkAdvisories,
   readLockfiles,
@@ -208,6 +214,18 @@ Options:
                          process, your own code included
   --harden-keep <list>   with --harden, classes your own code needs:
                          spawn, native, inspector (comma-separated)
+  --sandbox              also confine the whole process tree with the operating
+                         system's sandbox (sandbox-exec on macOS, bwrap on
+                         Linux), set from your policy: credential stores hidden,
+                         no network but loopback, writes only to the project
+                         and temp — each unless some package is granted it.
+                         Enforced by the kernel, so it holds against native
+                         code and spawned programs too
+  --sandbox-keep <list>  with --sandbox, what your own code needs left open:
+                         network, writes (comma-separated)
+  --sandbox-read <paths> credential stores your own code reads, e.g. ~/.aws
+  --sandbox-write <paths>
+                         more places your own code writes
   --advisories           before running, look every package in the lockfile up
                          in the OpenSSF malware advisories (osv.dev) and refuse
                          to run if one is listed; after, check what the install
@@ -381,6 +399,33 @@ export async function run(argv: readonly string[]): Promise<number> {
     monitoredArgs = hardened;
   }
 
+  // `--sandbox`: and under both, the kernel — for what no package is granted,
+  // whatever route is taken to it.
+  let monitoredCommand = command;
+  let monitoredEnv = env;
+  if (parsed.sandbox && !drafting) {
+    const sandboxed = sandboxCommand({
+      policy,
+      command,
+      args: monitoredArgs,
+      env,
+      cwd: process.cwd(),
+      install: subcommand === 'guard',
+      keep: parsed.sandboxKeep,
+      readable: parsed.sandboxRead,
+      writable: parsed.sandboxWrite,
+      protect: [configPath, baselinePath].filter((path): path is string => path !== null),
+    });
+    if (!sandboxed.ok) {
+      process.stderr.write(`dephawk: ${sandboxed.reason}\n`);
+      return 1;
+    }
+    process.stderr.write(sandboxNotice(sandboxed, env['HOME'] ?? safeHome()));
+    monitoredCommand = sandboxed.command;
+    monitoredArgs = sandboxed.args;
+    monitoredEnv = sandboxed.env;
+  }
+
   // `--advisories`: before anything is installed, is any of it known malware?
   const gate =
     parsed.advisories === 'off' || drafting
@@ -412,7 +457,11 @@ export async function run(argv: readonly string[]): Promise<number> {
     }
   }
 
-  const { code: exitCode, started } = await spawnMonitored(command, monitoredArgs, env);
+  const { code: exitCode, started } = await spawnMonitored(
+    monitoredCommand,
+    monitoredArgs,
+    monitoredEnv,
+  );
   const events = drainSink(sink);
 
   // …and after: what the install itself resolved and wrote down.
@@ -568,6 +617,14 @@ interface ParsedArgs {
   readonly harden: boolean;
   /** `--harden-keep`: classes the application itself needs. */
   readonly hardenKeep: readonly Sealable[];
+  /** `--sandbox`: also confine the process tree with the OS's own sandbox. */
+  readonly sandbox: boolean;
+  /** `--sandbox-keep`: what the application itself needs left open. */
+  readonly sandboxKeep: readonly SandboxKeep[];
+  /** `--sandbox-read`: credential stores the application itself reads. */
+  readonly sandboxRead: readonly string[];
+  /** `--sandbox-write`: more places the application itself writes. */
+  readonly sandboxWrite: readonly string[];
   /** `--advisories`: look the lockfile up in the malware advisories first. */
   readonly advisories: AdvisoryMode;
   /** `--advisories-url`: an OSV-compatible API other than osv.dev. */
@@ -589,6 +646,10 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
   let replayPath: string | undefined;
   let harden = false;
   const hardenKeep: Sealable[] = [];
+  let sandbox = false;
+  const sandboxKeep: SandboxKeep[] = [];
+  const sandboxRead: string[] = [];
+  const sandboxWrite: string[] = [];
   let advisories = advisoryModeFrom(process.env['DEPHAWK_ADVISORIES']);
   let advisoriesUrl = process.env['DEPHAWK_ADVISORIES_URL'] || undefined;
   const advisoriesPrivate: string[] = [];
@@ -678,6 +739,41 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
       args = args.slice(2);
       continue;
     }
+    if (flag === '--sandbox') {
+      sandbox = true;
+      args = args.slice(1);
+      continue;
+    }
+    if (flag === '--sandbox-keep') {
+      const names = (args[1] ?? '').split(',').filter((name) => name.length > 0);
+      const unknown = names.find((name) => !isSandboxKeep(name));
+      if (names.length === 0 || unknown !== undefined) {
+        process.stderr.write(
+          `dephawk: --sandbox-keep expects a comma-separated list of ${SANDBOX_KEEPABLE.join(', ')}\n`,
+        );
+        return null;
+      }
+      sandboxKeep.push(...names.filter(isSandboxKeep));
+      sandbox = true;
+      args = args.slice(2);
+      continue;
+    }
+    if (flag === '--sandbox-read' || flag === '--sandbox-write') {
+      const paths = (args[1] ?? '').split(',').filter((path) => path.length > 0);
+      if (paths.length === 0 || (args[1] ?? '').startsWith('--')) {
+        process.stderr.write(`dephawk: ${flag} expects a path, or several with commas\n`);
+        return null;
+      }
+      const absolute = paths.map((path) =>
+        path === '~' || path.startsWith('~/')
+          ? join(safeHome(), path.slice(1))
+          : resolve(path),
+      );
+      (flag === '--sandbox-read' ? sandboxRead : sandboxWrite).push(...absolute);
+      sandbox = true;
+      args = args.slice(2);
+      continue;
+    }
     if (flag === '--advisories' || flag.startsWith('--advisories=')) {
       const value = flag === '--advisories' ? 'on' : flag.slice('--advisories='.length);
       if (value !== 'on' && value !== 'strict' && value !== 'off') {
@@ -737,6 +833,10 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
     replayPath,
     harden,
     hardenKeep,
+    sandbox,
+    sandboxKeep,
+    sandboxRead,
+    sandboxWrite,
     advisories,
     advisoriesUrl,
     advisoriesPrivate,

@@ -39,7 +39,23 @@ jobs:
       - name: Build
         run: npm run build
 
+      # `--sandbox` on Linux is bubblewrap, which needs unprivileged user
+      # namespaces. The runner's own setting is changed only if bubblewrap
+      # cannot make a sandbox without it, and the log says which happened.
+      - name: Sandbox prerequisites
+        run: |
+          command -v bwrap > /dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
+          if bwrap --ro-bind / / true; then
+            echo "bubblewrap works as the runner is"
+          else
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            bwrap --ro-bind / / true
+          fi
+
       - name: Test (with coverage)
+        env:
+          # A sandbox e2e that skipped itself here would prove nothing.
+          DEPHAWK_REQUIRE_SANDBOX: '1'
         run: npm run test:coverage
 
   # Other runtimes. Node runs the suite; Bun and Deno run the monitored
