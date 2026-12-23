@@ -8,15 +8,16 @@ stop.
 
 ## The three layers
 
-| layer                                 | decides          | enforced by                     | names the package |
-| ------------------------------------- | ---------------- | ------------------------------- | ----------------- |
-| **dephawk policy** (`--enforce`)      | per package      | JavaScript hooks in the process | yes               |
-| **runtime permissions** (`--harden`)  | per process      | the runtime, in native code     | no                |
-| **OS isolation** (container, sandbox) | per process tree | the kernel                      | no                |
+| layer                                | decides          | enforced by                     | names the package |
+| ------------------------------------ | ---------------- | ------------------------------- | ----------------- |
+| **dephawk policy** (`--enforce`)     | per package      | JavaScript hooks in the process | yes               |
+| **runtime permissions** (`--harden`) | per process      | the runtime, in native code     | no                |
+| **OS sandbox** (`--sandbox`)         | per process tree | the kernel                      | no                |
 
 Each lower layer is coarser and harder to get around. They are complements:
-dephawk is the only one that can tell `left-pad` from your own code, and the
-only one that cannot be trusted to hold against native code.
+dephawk is the only one that can tell `left-pad` from your own code. Only the
+last one is a security boundary: the first two run inside the process they are
+judging.
 
 ## 1. dephawk policy
 
@@ -62,7 +63,18 @@ decided per package by dephawk above it), and a sealed class is sealed for
 dephawk run --harden-keep spawn,native node build.js
 ```
 
-**Stops**, for a sealed class, in native code and in observe mode as well:
+**It is a seat belt, not a boundary.** The check is made in the runtime's
+native code, so nothing a dependency does to the JavaScript around it switches
+it off — that much holds. But Node says of its own permission model that it
+"does not provide security guarantees in the presence of malicious code"
+([Node.js docs](https://nodejs.org/api/permissions.html#permission-model)):
+it is built to stop trusted code doing something by accident, and its
+documented limits include file descriptors that were already open and symbolic
+links that lead outside what was granted. Use `--harden` to take whole classes
+away cheaply; use `--sandbox`, below, when it has to hold against code that is
+trying.
+
+**Refuses**, for a sealed class, in native code and in observe mode as well:
 
 - child processes and `process.execve`, worker threads, native addons, WASI;
 - `process.binding()` — refused to everyone once the permission model is on,
@@ -92,26 +104,111 @@ takes the native handle prototypes it hooks from the process's own output
 streams instead; if both `stdout` and `stderr` are redirected to files, writes
 are read at the stream rather than at the handle.
 
-## 3. OS isolation
+## 3. The OS sandbox — `dephawk run --sandbox`
 
-For what must hold against native code, the boundary has to be outside the
-process. dephawk does not ship one; any of these goes around it.
+```bash
+dephawk run --enforce --sandbox node server.js
+dephawk guard --sandbox npm ci
+```
 
-| to guarantee                                   | use                                                                                                                             | what it gives up                                     |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| nothing leaves except to named hosts           | a container or VM with no route out but an allowlisting egress proxy                                                            | per-package detail: the proxy sees the process       |
-| nothing leaves at all (install, build, tests)  | `docker run --network none`, `bwrap --unshare-net`, `unshare -n`                                                                | anything that needs the network                      |
-| nothing outside the project is read or written | a read-only root with the project and a tmpfs mounted in (`docker run --read-only`, `bwrap --ro-bind / / --bind "$PWD" "$PWD"`) | tools that write to `$HOME`                          |
-| no new programs, no privilege                  | `--cap-drop ALL --security-opt no-new-privileges`, a seccomp profile                                                            | —                                                    |
-| a record of what native code did               | an eBPF or ptrace observer (Falco, Tetragon, `strace -f`)                                                                       | attribution: it sees syscalls of a pid, not packages |
+Runs the whole process tree inside the operating system's own sandbox —
+`sandbox-exec` (Seatbelt) on macOS, [bubblewrap](https://github.com/containers/bubblewrap)
+on Linux — with rules **worked out from your policy**. Like `--harden`, it is
+the ceiling: what no package is granted is taken away from everything.
 
-`sandbox-exec` on macOS and Landlock on Linux can do the filesystem rows
-without a container.
+|             | closed unless                                                                                   | then                                         |
+| ----------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| **secrets** | a package's `fs.read` reaches the store, or `--sandbox-read <path>`                             | that store is left open, whole               |
+| **network** | a package has `net.connect`, the command is an install (`guard`), or `--sandbox-keep network`   | the network is open to the process           |
+| **writes**  | a package's `fs.write` names the place, or `--sandbox-write <path>`, or `--sandbox-keep writes` | that directory is added to the writable ones |
 
-The two halves fit: the kernel layer makes the guarantee, and dephawk says who
-was responsible when the guarantee was tested. In CI, run the install step with
-no network beyond the registry and `dephawk guard` on top — a blocked
-connection then comes with a package name.
+- **Secrets** are the places credentials live: `~/.ssh`, `~/.aws`, `~/.gnupg`,
+  `~/.kube`, `~/.docker`, `~/.config/gcloud`, `~/.config/gh`, `~/.npmrc`,
+  `~/.netrc`, `~/.git-credentials`, keychains and keyrings, wallets, browser
+  profiles, AI assistants' directories (`~/.claude`, `~/.codex`, `~/.cursor`…),
+  shell history — and the agents that would sign or decrypt for whoever asks:
+  the `ssh-agent` socket, the Docker socket, on Linux the keyring and session
+  bus, on macOS the keychain service itself. The list is `SECRET_STORES` in
+  [`src/domain/os-sandbox.ts`](../src/domain/os-sandbox.ts).
+- **Network** closed means loopback only: no connection leaves the machine,
+  and no name is resolved.
+- **Writes** are confined to the project directory and temporary directories;
+  for an install, the package managers' caches too. dephawk's own policy file
+  and `--replay` baseline are read-only even though they sit in the project.
+
+What it does is printed before the run, along with what was left open and
+which grant opened it.
+
+**Stops**, in observe mode as well, and whatever does the asking — JavaScript,
+a native addon, a spawned `cat` or `curl`, a route dephawk has no hook on:
+
+- reading or writing a hidden store, including through a symlink (the kernel
+  checks the file a path resolves to);
+- connecting anywhere but this machine, when the network is closed;
+- writing outside the writable directories — a `~/.zshrc` line, a
+  `LaunchAgent`, a planted binary on `PATH`;
+- rewriting dephawk's policy for the next run.
+
+dephawk still sees the attempt and still names the package. The two answer
+different questions: the sandbox decides whether it happens, dephawk says who
+tried.
+
+**Does not stop:**
+
+- **Reads of anything not on the list.** Reading is closed for credential
+  stores, not opened for an allowlist: your source, the project's own `.env`,
+  the rest of your home directory are readable. Those are a per-package
+  question, and dephawk's.
+- **A host you did not mean.** A kernel sandbox cannot tell packages apart, and
+  these two cannot filter by hostname. Once one package is granted a
+  connection the network is open to the process, and _which_ host is decided by
+  dephawk, in JavaScript. For a per-host guarantee that holds against native
+  code, put an allowlisting egress proxy outside (below).
+- **What is on loopback.** A database or a Docker API listening on
+  `127.0.0.1` is reachable on macOS. (On Linux the sandbox gets a loopback of
+  its own, so those are _not_ reachable — which closes it, and breaks a test
+  suite that needs them: `--sandbox-keep network`.)
+- **Writes inside the project.** `node_modules`, `.git/hooks`,
+  `package.json`: dephawk's policy covers those per package.
+- **Secrets already in the environment.** `--sandbox` does not strip
+  variables; dephawk's `env` rules are per package.
+- **Windows**, where there is neither tool. `--sandbox` refuses to run rather
+  than run unconfined.
+
+It never falls back. If the sandbox cannot be made — bubblewrap not installed,
+user namespaces disabled, or dephawk itself already running inside a sandbox
+that forbids another — the command is not run.
+
+**Platform notes.**
+
+- _macOS._ `sandbox-exec` ships with the system. Apple marks the command
+  deprecated and still builds its own sandboxing on the same kernel facility;
+  browsers and build tools rely on it. If Apple removes it, `--sandbox` will
+  say so and stop.
+- _Linux._ Needs `bwrap` (`apt install bubblewrap`, `dnf install bubblewrap`)
+  and unprivileged user namespaces. Ubuntu 24.04 restricts those through
+  AppArmor; inside most containers they are off. `dephawk run --sandbox true`
+  tells you in one line whether it works where you are.
+- _The system certificate store on macOS is the keychain._ With the keychain
+  hidden, `NODE_USE_SYSTEM_CA` and `--use-system-ca` in `NODE_OPTIONS` are
+  withdrawn for the run, and the notice says so — Node 22 aborts at start-up
+  otherwise. Node's bundled certificates still apply; `curl` and `git` over
+  HTTPS are unaffected. If you need the system store (a corporate proxy's
+  root), `--sandbox-read ~/Library/Keychains` keeps the keychain open.
+- A store that does not exist cannot be covered on Linux (there is nothing to
+  mount over). With writes confined it cannot be created either.
+
+### What still needs something outside
+
+| to guarantee                                       | use                                                                  | what it gives up                                     |
+| -------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------- |
+| nothing leaves except to named hosts               | a container or VM with no route out but an allowlisting egress proxy | per-package detail: the proxy sees the process       |
+| no new programs, no privilege, a syscall allowlist | `--cap-drop ALL --security-opt no-new-privileges`, a seccomp profile | —                                                    |
+| a record of what native code did                   | an eBPF or ptrace observer (Falco, Tetragon, `strace -f`)            | attribution: it sees syscalls of a pid, not packages |
+| isolation from the kernel itself                   | a VM (Firecracker, gVisor)                                           | startup time                                         |
+
+The halves fit: the kernel layer makes the guarantee, and dephawk says who was
+responsible when the guarantee was tested.
 
 ## What nothing here does
 

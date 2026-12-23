@@ -60,3 +60,16 @@ it as the runtime's own flags.
 - **An OS sandbox of dephawk's own.** `docs/hardening.md` lists what to put
   around the process and what each choice gives up. A sandbox is a different
   product, with a different failure mode when it is wrong.
+  _Revisited in [ADR 0016](0016-an-os-sandbox-set-from-the-policy.md): built,
+  as `--sandbox`._
+
+## Correction (0.17)
+
+This ADR, and the documentation written from it, said the runtime "refuses in
+native code" and left it there. That describes where the check runs, not what
+it withstands. Node's documentation is explicit that its permission model
+"does not provide security guarantees in the presence of malicious code", and
+lists existing file descriptors and symbolic links among its limits. `--harden`
+is a cheap way to take whole classes away from a process; it is not a security
+boundary. `docs/hardening.md` now says so, and ADR 0016 adds the layer that
+is.

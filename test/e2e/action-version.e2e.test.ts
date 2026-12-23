@@ -123,3 +123,20 @@ describe.skipIf(!onPosix)('e2e: the action passes `advisories` through', () => {
     expect(commandLine('strict')).toContain('--advisories=strict');
   });
 });
+
+describe.skipIf(!onPosix)('e2e: the action passes `sandbox` through', () => {
+  const commandLine = (sandbox: string | undefined): string =>
+    /^\+ .*$/m.exec(
+      runAction('v1.2.3', sandbox === undefined ? {} : { IN_SANDBOX: sandbox }),
+    )?.[0] ?? '';
+
+  it('adds nothing by default', () => {
+    expect(commandLine(undefined)).not.toContain('--sandbox');
+    expect(commandLine('false')).not.toContain('--sandbox');
+  });
+
+  it('turns `true` into --sandbox, and a list into what to keep', () => {
+    expect(commandLine('true')).toMatch(/ --sandbox( |$)/);
+    expect(commandLine('network,writes')).toContain('--sandbox-keep network,writes');
+  });
+});

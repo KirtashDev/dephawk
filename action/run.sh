@@ -93,6 +93,12 @@ case "${IN_HARDEN:-false}" in
   true) args+=(--harden) ;;
   *) args+=(--harden-keep "$IN_HARDEN") ;;
 esac
+# `sandbox`: true, or what to keep open. dephawk validates the list itself.
+case "${IN_SANDBOX:-false}" in
+  false | '') ;;
+  true) args+=(--sandbox) ;;
+  *) args+=(--sandbox-keep "$IN_SANDBOX") ;;
+esac
 # `advisories`: true, or strict. Anything else is dephawk's to reject.
 case "${IN_ADVISORIES:-false}" in
   false | '') ;;

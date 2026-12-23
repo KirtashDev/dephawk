@@ -664,19 +664,37 @@ call is judged by the default policy either way. See
 native code is below it. `dephawk run --harden` also turns on the runtime's own
 permission system (Node 22.13+, Deno) for whatever your policy grants to no
 package — child processes and workers, native addons and WASI, the inspector —
-so the runtime itself refuses, in native code, whatever a dependency does to
-the JavaScript around it. It is per process, your own code included
-(`--harden-keep spawn` keeps what you need).
+so the runtime itself refuses, whatever a dependency does to the JavaScript
+around it. It is per process, your own code included (`--harden-keep spawn`
+keeps what you need). Node calls its permission model a seat belt for trusted
+code, not a guarantee against malicious code — so there is a third layer.
 
-| layer                             | decides          | enforced by                 | names the package |
-| --------------------------------- | ---------------- | --------------------------- | ----------------- |
-| dephawk policy (`--enforce`)      | per package      | JavaScript hooks in-process | yes               |
-| runtime permissions (`--harden`)  | per process      | the runtime, in native code | no                |
-| OS isolation (container, sandbox) | per process tree | the kernel                  | no                |
+**And the kernel under that.** `dephawk run --sandbox` runs the whole process
+tree inside the operating system's sandbox (`sandbox-exec` on macOS,
+bubblewrap on Linux), with the rules worked out from your policy:
+
+```
+dephawk: sandboxed by the OS (sandbox-exec) — the whole process tree, your own code included:
+           network  loopback only
+           secrets  26 credential stores hidden (~/.ssh, ~/.gnupg, ~/.config/gcloud, ~/.docker, +22), and the keychain
+           writes   only ~/app, /private/tmp, +1
+```
+
+Credential stores are hidden, the network is loopback only, and writes are
+confined to the project and temp — each unless some package is granted it, in
+which case the line says which. It holds in observe mode, against native code,
+and against a spawned `cat ~/.ssh/id_ed25519`, because it is not dephawk doing
+the refusing. dephawk still reports who tried.
+
+| layer                            | decides          | enforced by                 | names the package |
+| -------------------------------- | ---------------- | --------------------------- | ----------------- |
+| dephawk policy (`--enforce`)     | per package      | JavaScript hooks in-process | yes               |
+| runtime permissions (`--harden`) | per process      | the runtime, in native code | no                |
+| OS sandbox (`--sandbox`)         | per process tree | the kernel                  | no                |
 
 Each lower layer is coarser and harder to get around. What each one stops, what
-it does not, and what to put around the process for the rest — no network
-during install, a read-only root, an egress proxy, seccomp — is in
+it does not, and what still needs something outside the machine — an egress
+proxy for per-host guarantees, seccomp, a VM — is in
 [`docs/hardening.md`](docs/hardening.md).
 
 **This is an honest threat model.** dephawk is a high-signal _tripwire and
@@ -737,9 +755,10 @@ policy layer_, not an unbreakable sandbox:
   a heuristic, so treat absolute paths, hostnames and stack frames in
   `.dephawk/report.html`, the SARIF and the job summary as sensitive anyway.
 
-For a hardened boundary you'd combine it with the runtime's own permissions
-(`--harden` turns on `node --permission` for you) and OS-level isolation
-(containers, seccomp) — [`docs/hardening.md`](docs/hardening.md). dephawk's job is to make the _common_ attacks loud
+For a boundary, put the kernel under it: `--sandbox` confines the process tree
+with the OS's own sandbox, set from your policy; `--harden` adds the runtime's
+permissions; containers and seccomp go around both —
+[`docs/hardening.md`](docs/hardening.md). dephawk's job is to make the _common_ attacks loud
 and cheap to catch. That's what stops most real-world incidents. See
 [`docs/adr/0002`](docs/adr/0002-attribution-strategy.md) for the full analysis.
 
@@ -821,6 +840,8 @@ npx dephawk doctor bun      # or: deno
       to, read from the bytes being sent
 - [x] A runtime ceiling under the policy (`dephawk run --harden`) — Node's and
       Deno's own permission systems, derived from what policy grants to nobody
+- [x] An OS sandbox under the policy (`dephawk run --sandbox`) — Seatbelt and
+      bubblewrap profiles worked out from what policy grants to nobody
 - [x] A red-team suite in CI (`npm run red-team`) — every known way around,
       per runtime, with declared gaps
 - [x] Known malware refused before the install (`guard --advisories`) — the

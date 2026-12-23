@@ -24,6 +24,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   wrote it — makes that package a party to the call, asked like the rest.
   Covers `require`, `Module._load`, `process.getBuiltinModule`, a property
   descriptor, `fs.promises`, and on Node 24+ and Deno an ES `import`.
+- **`--sandbox`: the operating system's sandbox, set from your policy.**
+  `dephawk run --sandbox` and `dephawk guard --sandbox` run the whole process
+  tree under `sandbox-exec` (macOS) or bubblewrap (Linux). What the policy
+  grants to no package is taken away by the kernel: credential stores are
+  hidden (`~/.ssh`, `~/.aws`, `~/.npmrc`, keychains, browser profiles, AI
+  assistants' directories, the `ssh-agent` and Docker sockets, the macOS
+  keychain service), the network is loopback only, and writes are confined to
+  the project and temporary directories. It holds in observe mode and against
+  what dephawk has no hook on — native code, a spawned `cat`, a symlink.
+  dephawk's policy file and baseline are read-only inside it. A grant opens the
+  matching store or the network, and the notice says which package did.
+  `--sandbox-keep network,writes`, `--sandbox-read <path>` and
+  `--sandbox-write <path>` open things for your own code. It never falls back:
+  if the sandbox cannot be made, the command is not run. On the Action:
+  `sandbox: true`.
+  ([`docs/adr/0016`](docs/adr/0016-an-os-sandbox-set-from-the-policy.md),
+  [`docs/hardening.md`](docs/hardening.md))
 - **`--advisories`: known malware is refused before the install runs.**
   `dephawk guard --advisories npm ci` reads the lockfile and looks every
   package up in the OpenSSF malicious-packages advisories (osv.dev). If one is
@@ -45,6 +62,12 @@ true`. ([`docs/adr/0015`](docs/adr/0015-known-malware-before-the-install.md))
 
 ### Changed
 
+- **`--harden` is described as what it is.** The documentation said the
+  runtime "refuses in native code" and stopped there. Node states that its
+  permission model gives no security guarantee against malicious code, and
+  lists already-open file descriptors and symbolic links among its limits.
+  `docs/hardening.md` and ADR 0013 now say so: `--harden` takes whole classes
+  away cheaply; `--sandbox` is the boundary.
 - **An unattributed call says whose copy of the built-in was called** —
   `(unattributed · handed to some-package)` — on every runtime. It replaces
   `began in …` when both are known: it is the better lead, and it does not
