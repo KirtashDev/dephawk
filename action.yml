@@ -50,6 +50,17 @@ inputs:
       program — a package manager has to spawn. See docs/hardening.md.
     required: false
     default: 'false'
+  advisories:
+    description: >
+      Before running the command, look every package in the lockfile up in the
+      OpenSSF malware advisories (osv.dev), and do not run it if one is listed;
+      afterwards, check what the install added. `true`, or `strict` to also
+      stop when the service cannot be reached. This sends your dependencies'
+      names and versions to osv.dev — nothing else — which is why it is off
+      unless you ask. Packages the lockfile resolves from a private registry
+      are never sent.
+    required: false
+    default: 'false'
   sarif:
     description: >
       Where to write SARIF 2.1.0, relative to `working-directory`. Empty to skip
@@ -123,6 +134,7 @@ runs:
         IN_VERSION: ${{ inputs.version }}
         IN_BIN: ${{ inputs.bin }}
         IN_HARDEN: ${{ inputs.harden }}
+        IN_ADVISORIES: ${{ inputs.advisories }}
       run: bash "$GITHUB_ACTION_PATH/action/run.sh"
 
     - name: Upload SARIF to code scanning

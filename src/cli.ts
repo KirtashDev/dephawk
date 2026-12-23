@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+import {
+  checkAdvisories,
+  readLockfiles,
+  type AdvisoryMode,
+} from './composition/advisory-gate.js';
+import { addedPackages, type LockedPackage } from './domain/lockfile.js';
 import { spawn } from 'node:child_process';
 import {
   existsSync,
@@ -144,6 +150,8 @@ async function doctorSubcommand(argv: readonly string[]): Promise<number> {
 
 /** Exit code when findings meet the `--fail-on` threshold. */
 const FINDINGS_EXIT_CODE = 2;
+/** Exit code when `--advisories` refuses: known malware, or a feed `strict` could not ask. */
+const ADVISORY_EXIT_CODE = 3;
 
 const USAGE = `🦅 dephawk — watch what your dependencies do at runtime
 
@@ -200,6 +208,18 @@ Options:
                          process, your own code included
   --harden-keep <list>   with --harden, classes your own code needs:
                          spawn, native, inspector (comma-separated)
+  --advisories           before running, look every package in the lockfile up
+                         in the OpenSSF malware advisories (osv.dev) and refuse
+                         to run if one is listed; after, check what the install
+                         added. Sends package names and versions to that
+                         service — nothing else — and is off unless asked for.
+                         --advisories=strict also refuses when the service
+                         cannot be reached (or DEPHAWK_ADVISORIES=1|strict)
+  --advisories-url <url> ask an OSV-compatible API of your own instead
+  --advisories-private <list>
+                         scopes and names never sent, e.g. @acme,internal-tool.
+                         Packages the lockfile resolves from a registry other
+                         than the public one are never sent either
   --record <path>        write what this run did, to diff against later
   --replay <path>        report what changed since that recording
   --out <path>           where \`init\` writes the policy (default:
@@ -209,6 +229,7 @@ Options:
 Exit codes:
   0   clean, or below the --fail-on level
   ${String(FINDINGS_EXIT_CODE)}   findings reached --fail-on
+  ${String(ADVISORY_EXIT_CODE)}   --advisories found known malware, or =strict could not ask
   *   the command's own exit code, when it failed (that comes first)
 
 Config:
@@ -223,6 +244,7 @@ Examples:
   dephawk run --record .dephawk/baseline.json npm test
   dephawk run --replay .dephawk/baseline.json --fail-on new npm test
   DEPHAWK_MODE=enforce dephawk guard npm install
+  dephawk guard --advisories npm ci
 `;
 
 const CONFIG_NAMES = DEPHAWK_CONFIG_BASENAMES;
@@ -359,8 +381,49 @@ export async function run(argv: readonly string[]): Promise<number> {
     monitoredArgs = hardened;
   }
 
+  // `--advisories`: before anything is installed, is any of it known malware?
+  const gate =
+    parsed.advisories === 'off' || drafting
+      ? null
+      : {
+          mode: parsed.advisories,
+          ...(parsed.advisoriesUrl === undefined
+            ? {}
+            : { endpoint: parsed.advisoriesUrl }),
+          privateScopes: parsed.advisoriesPrivate,
+        };
+  let lockedBefore: readonly LockedPackage[] = [];
+  if (gate !== null) {
+    const locked = readLockfiles(process.cwd());
+    lockedBefore = locked.packages;
+    for (const file of locked.unreadable) {
+      process.stderr.write(
+        `dephawk: ${file} is binary and cannot be read — \`bun install --save-text-lockfile\` writes one that can\n`,
+      );
+    }
+    if (locked.files.length === 0) {
+      process.stderr.write(
+        'dephawk: no lockfile here to check first — what this install writes is checked after it\n',
+      );
+    }
+    const { outcome } = await checkAdvisories(lockedBefore, 'before', gate);
+    if (outcome === 'refused' || (outcome === 'unchecked' && gate.mode === 'strict')) {
+      return ADVISORY_EXIT_CODE;
+    }
+  }
+
   const { code: exitCode, started } = await spawnMonitored(command, monitoredArgs, env);
   const events = drainSink(sink);
+
+  // …and after: what the install itself resolved and wrote down.
+  let installedMalware = false;
+  if (gate !== null && started) {
+    const added = addedPackages(lockedBefore, readLockfiles(process.cwd()).packages);
+    if (added.length > 0) {
+      const { outcome } = await checkAdvisories(added, 'after', gate);
+      installedMalware = outcome === 'refused';
+    }
+  }
 
   // Nothing ran, so there is nothing to report on. Writing an empty report for
   // a command that never started would only be misleading.
@@ -371,6 +434,14 @@ export async function run(argv: readonly string[]): Promise<number> {
   if (drafting) {
     writeDraft(events, outPath);
     return exitCode;
+  }
+  if (installedMalware && exitCode === 0) {
+    await reportAggregate(events, {
+      installGuard: subcommand === 'guard',
+      sarifPath,
+      mode: policy.mode,
+    });
+    return ADVISORY_EXIT_CODE;
   }
 
   await reportAggregate(events, {
@@ -497,6 +568,12 @@ interface ParsedArgs {
   readonly harden: boolean;
   /** `--harden-keep`: classes the application itself needs. */
   readonly hardenKeep: readonly Sealable[];
+  /** `--advisories`: look the lockfile up in the malware advisories first. */
+  readonly advisories: AdvisoryMode;
+  /** `--advisories-url`: an OSV-compatible API other than osv.dev. */
+  readonly advisoriesUrl: string | undefined;
+  /** `--advisories-private`: scopes and names never sent to the feed. */
+  readonly advisoriesPrivate: readonly string[];
 }
 
 /** Parse `[flags...] <command> [args...]`, or null (after printing an error). */
@@ -512,6 +589,9 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
   let replayPath: string | undefined;
   let harden = false;
   const hardenKeep: Sealable[] = [];
+  let advisories = advisoryModeFrom(process.env['DEPHAWK_ADVISORIES']);
+  let advisoriesUrl = process.env['DEPHAWK_ADVISORIES_URL'] || undefined;
+  const advisoriesPrivate: string[] = [];
   while (args[0] !== undefined && args[0].startsWith('--')) {
     const flag = args[0];
     if (flag === '--') {
@@ -598,6 +678,43 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
       args = args.slice(2);
       continue;
     }
+    if (flag === '--advisories' || flag.startsWith('--advisories=')) {
+      const value = flag === '--advisories' ? 'on' : flag.slice('--advisories='.length);
+      if (value !== 'on' && value !== 'strict' && value !== 'off') {
+        process.stderr.write(
+          'dephawk: --advisories takes no value, or =strict, or =off\n',
+        );
+        return null;
+      }
+      advisories = value;
+      args = args.slice(1);
+      continue;
+    }
+    if (flag === '--advisories-url') {
+      const url = args[1];
+      if (url === undefined || !/^https?:\/\//.test(url)) {
+        process.stderr.write('dephawk: --advisories-url expects an http(s) URL\n');
+        return null;
+      }
+      advisoriesUrl = url;
+      if (advisories === 'off') {
+        advisories = 'on';
+      }
+      args = args.slice(2);
+      continue;
+    }
+    if (flag === '--advisories-private') {
+      const names = (args[1] ?? '').split(',').filter((name) => name.length > 0);
+      if (names.length === 0 || (args[1] ?? '').startsWith('--')) {
+        process.stderr.write(
+          'dephawk: --advisories-private expects scopes or names, e.g. @acme,internal-tool\n',
+        );
+        return null;
+      }
+      advisoriesPrivate.push(...names);
+      args = args.slice(2);
+      continue;
+    }
     process.stderr.write(`dephawk: unknown option ${flag}\n\n${USAGE}`);
     return null;
   }
@@ -620,7 +737,18 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
     replayPath,
     harden,
     hardenKeep,
+    advisories,
+    advisoriesUrl,
+    advisoriesPrivate,
   };
+}
+
+/** `DEPHAWK_ADVISORIES`: `strict`, or anything truthy for on. */
+function advisoryModeFrom(value: string | undefined): AdvisoryMode {
+  if (value === undefined || value === '' || value === '0' || value === 'off') {
+    return 'off';
+  }
+  return value === 'strict' ? 'strict' : 'on';
 }
 
 /**
