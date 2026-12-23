@@ -36,27 +36,34 @@ npx dephawk run npm test
 
 <div align="center">
 
-![dephawk catching a dependency listing ~/.ssh, stealing the browser's saved passwords and a wallet key, planting a Claude Code AI-agent hook to re-run on open (the 2026 keyv worm's move), reading an npm token, reaching for Node's raw internal bindings, running a WebAssembly payload, opening a backdoor port, shelling out with a credential and exfiltrating over a raw socket — then blocking every call in enforce mode with the OS sandbox underneath, and detonating an unreviewed release that steals decoy credentials](assets/demo.gif)
+![dephawk detonating an unreviewed release that steals decoy credentials and judging it malicious; the OS sandbox refusing `cat` a private key and refusing `curl` a host nobody granted; then one dependency listing ~/.ssh, going for the browser's saved passwords and a wallet key, planting a Claude Code AI-agent hook (the 2026 keyv worm's move), reading an npm token, reaching for Node's raw internal bindings, running a WebAssembly payload, opening a backdoor port, shelling out with a credential and exfiltrating over a raw socket — every call named and blocked, and the build failed](assets/demo.gif)
 
 </div>
 
-Those forty seconds are the pitch, in three acts. **See it:** one dependency lists your `~/.ssh`, goes
-for **Chrome's saved passwords** (`Login Data` and the `Local State` key that
-decrypts them) and a wallet key, reads your `NPM_TOKEN`, grabs Node's **raw
-internal bindings**, runs a **WebAssembly** payload, opens a **backdoor port**,
-shells out with a bearer token and exfiltrates over a **raw socket to a
-hardcoded IP**. Fourteen calls, and dephawk names the package behind every single
-one — not one line says "unattributed" — and redacts the token out of its own
-report. **Refuse it:** the second run blocks all fourteen and fails the build
-with exit code 2, with the operating system's sandbox underneath the policy —
-credential stores hidden, writes confined, the network closed for the whole
-process tree, whatever asks. **Detonate it:** `dephawk feed` installs a release
-nobody has looked at where there is nothing to take — home hidden, decoy
-credentials in its place — watches it steal the decoys, and says `MALICIOUS`.
+Those thirty seconds are the pitch, in three acts.
 
-> 📺 **Run it yourself:** `npm run demo` (observe), `npm run demo:enforce`
-> (block) and `npm run demo:feed` (detonate). The recording above is that same
-> demo, made with [`vhs`](https://github.com/charmbracelet/vhs):
+**Detonate it.** `dephawk feed` installs a release nobody has looked at where
+there is nothing to take — home hidden, decoy credentials in its place, no way
+out — watches it steal the decoys and plant a CI workflow, and says
+`MALICIOUS`, with each finding it rests on.
+
+**The kernel says no.** Neither `cat` nor `curl` is JavaScript, so no
+interceptor is involved: under `--sandbox` the operating system refuses the
+private key (`Operation not permitted`), and lets the process tree reach the
+one host that was granted and no other — `REFUSED`, by name.
+
+**Named, and blocked.** One dependency already in your app lists your `~/.ssh`,
+goes for **Chrome's saved passwords** (`Login Data` and the `Local State` key
+that decrypts them) and a wallet key, plants an **AI-agent hook**, reads your
+`NPM_TOKEN`, grabs Node's **raw internal bindings**, runs a **WebAssembly**
+payload, opens a **backdoor port**, shells out with a bearer token and
+exfiltrates over a **raw socket to a hardcoded IP**. Fourteen calls: dephawk
+names the package behind every single one — not one line says "unattributed"
+— redacts the token out of its own report, blocks them all and fails the build.
+
+> 📺 **Run it yourself:** `npm run demo:feed` (detonate), `npm run demo`
+> (observe) and `npm run demo:enforce` (block). The recording above is those
+> same samples, made with [`vhs`](https://github.com/charmbracelet/vhs):
 > `vhs assets/demo.tape`. Both samples simulate an attack and exfiltrate
 > nothing. In the first, every path is a made-up filename that does not exist,
 > the backdoor binds loopback on an OS-assigned port and closes immediately,
