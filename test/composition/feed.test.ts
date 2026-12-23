@@ -258,6 +258,16 @@ describe('formatRecord', () => {
     );
   });
 
+  it('in colour when a terminal is reading, and the same text under it', () => {
+    const styled = formatRecord(record('evil@1.0.0', 'malicious'), (name, text) =>
+      name === 'red' ? `<red>${text}</red>` : text,
+    );
+    expect(styled).toMatch(/^<red>MALICIOUS <\/red> {2}evil@1\.0\.0\n/);
+    expect(styled.replace(/<\/?red>/g, '')).toBe(
+      formatRecord(record('evil@1.0.0', 'malicious')),
+    );
+  });
+
   it('says why nothing can be said', () => {
     expect(formatRecord(record('odd', 'unknown'))).toBe(
       'unknown     odd\n    the install ended with code 1: nothing can be said\n',

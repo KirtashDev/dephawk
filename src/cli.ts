@@ -77,6 +77,7 @@ import { PERMISSIVE_POLICY, type Mode } from './domain/policy.js';
 import { DEPHAWK_CONFIG_BASENAMES } from './domain/protected-path.js';
 import { FileConfigPolicyLoader } from './adapters/config/policy-loader.js';
 import { renderConfig } from './adapters/config/render-config.js';
+import { shouldColor } from './adapters/reporting/ansi.js';
 import { formatBaselineDiff } from './adapters/reporting/baseline-format.js';
 import { ConsoleReporter } from './adapters/reporting/console-reporter.js';
 import { HtmlReporter } from './adapters/reporting/html-reporter.js';
@@ -1303,6 +1304,7 @@ function feedSubcommand(args: readonly string[]): Promise<number> {
     out: (text) => process.stdout.write(text),
     err: (text) => process.stderr.write(text),
     append: (path, line) => appendFileSync(resolve(path), line),
+    color: shouldColor(process.env, process.stdout.isTTY === true),
   });
 }
 

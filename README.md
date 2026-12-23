@@ -36,28 +36,36 @@ npx dephawk run npm test
 
 <div align="center">
 
-![dephawk catching a dependency listing ~/.ssh, stealing the browser's saved passwords and a wallet key, planting a Claude Code AI-agent hook to re-run on open (the 2026 keyv worm's move), reading an npm token, reaching for Node's raw internal bindings, running a WebAssembly payload, opening a backdoor port, shelling out with a credential and exfiltrating over a raw socket — then blocking every call in enforce mode](assets/demo.gif)
+![dephawk catching a dependency listing ~/.ssh, stealing the browser's saved passwords and a wallet key, planting a Claude Code AI-agent hook to re-run on open (the 2026 keyv worm's move), reading an npm token, reaching for Node's raw internal bindings, running a WebAssembly payload, opening a backdoor port, shelling out with a credential and exfiltrating over a raw socket — then blocking every call in enforce mode with the OS sandbox underneath, and detonating an unreviewed release that steals decoy credentials](assets/demo.gif)
 
 </div>
 
-Those twenty-five seconds are the pitch. One dependency lists your `~/.ssh`, goes
+Those forty seconds are the pitch, in three acts. **See it:** one dependency lists your `~/.ssh`, goes
 for **Chrome's saved passwords** (`Login Data` and the `Local State` key that
 decrypts them) and a wallet key, reads your `NPM_TOKEN`, grabs Node's **raw
 internal bindings**, runs a **WebAssembly** payload, opens a **backdoor port**,
 shells out with a bearer token and exfiltrates over a **raw socket to a
-hardcoded IP**. Twelve calls, and dephawk names the package behind every single
-one — not one line says "unattributed" — redacts the token out of its own
-report, then on the second run blocks all of them and fails the build with exit
-code 2.
+hardcoded IP**. Fourteen calls, and dephawk names the package behind every single
+one — not one line says "unattributed" — and redacts the token out of its own
+report. **Refuse it:** the second run blocks all fourteen and fails the build
+with exit code 2, with the operating system's sandbox underneath the policy —
+credential stores hidden, writes confined, the network closed for the whole
+process tree, whatever asks. **Detonate it:** `dephawk feed` installs a release
+nobody has looked at where there is nothing to take — home hidden, decoy
+credentials in its place — watches it steal the decoys, and says `MALICIOUS`.
 
-> 📺 **Run it yourself:** `npm run demo` (observe) and `npm run demo:enforce`
-> (block). The recording above is that same demo, made with
-> [`vhs`](https://github.com/charmbracelet/vhs): `vhs assets/demo.tape`. The
-> sample dependency simulates an attack and exfiltrates nothing — every path is
-> a made-up filename that does not exist, the backdoor binds loopback on an
-> OS-assigned port and closes immediately, and the two exfil targets are a
-> `.invalid` host (RFC 6761) and a `203.0.113.x` documentation address (RFC 5737) that routes nowhere
+> 📺 **Run it yourself:** `npm run demo` (observe), `npm run demo:enforce`
+> (block) and `npm run demo:feed` (detonate). The recording above is that same
+> demo, made with [`vhs`](https://github.com/charmbracelet/vhs):
+> `vhs assets/demo.tape`. Both samples simulate an attack and exfiltrate
+> nothing. In the first, every path is a made-up filename that does not exist,
+> the backdoor binds loopback on an OS-assigned port and closes immediately,
+> and the two exfil targets are a `.invalid` host (RFC 6761) and a
+> `203.0.113.x` documentation address (RFC 5737) that routes nowhere
 > ([see for yourself](examples/demo/node_modules/sneaky-dependency/index.js)).
+> The second reads only to count what it found, posts that count to the same
+> `.invalid` host, and plants its "workflow" inside its own directory
+> ([here](examples/demo/just-published/setup.js)).
 
 > 🛡️ **Hardened release by release.** dephawk watches **13 capability classes**
 > across **21 interceptors**, and every version closes another real bypass —

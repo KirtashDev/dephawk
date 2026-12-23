@@ -1,4 +1,5 @@
 import type { Registry } from '../adapters/registry/npm-registry.js';
+import { createStyler, type StyleName, type Styler } from '../adapters/reporting/ansi.js';
 import type { DetonationVerdict, FeedRecord } from '../domain/detonation.js';
 import {
   freshVersion,
@@ -53,6 +54,8 @@ export interface FeedDeps {
   readonly out: (text: string) => void;
   readonly err: (text: string) => void;
   readonly append: (path: string, line: string) => void;
+  /** Colour the summary: a terminal is reading it. */
+  readonly color?: boolean;
 }
 
 interface FeedArgs {
@@ -151,16 +154,28 @@ const LABEL: Readonly<Record<DetonationVerdict, string>> = {
   unknown: 'unknown   ',
 };
 
+const COLOR: Readonly<Record<DetonationVerdict | 'note', StyleName>> = {
+  malicious: 'red',
+  suspicious: 'yellow',
+  quiet: 'green',
+  unknown: 'gray',
+  note: 'gray',
+};
+
+const PLAIN: Styler = createStyler(false);
+
 /** A record as the few lines a person reads. */
-export function formatRecord(record: FeedRecord): string {
+export function formatRecord(record: FeedRecord, style: Styler = PLAIN): string {
   const name =
     record.version === null ? record.package : `${record.package}@${record.version}`;
-  const lines = [`${LABEL[record.verdict]}  ${name}`];
+  const lines = [
+    `${style(COLOR[record.verdict], style('bold', LABEL[record.verdict]))}  ${style('bold', name)}`,
+  ];
   for (const finding of record.findings) {
     const who = finding.package === null ? '' : `  [${finding.package}]`;
     lines.push(
-      `    ${finding.weight.padEnd(10)} ${finding.phase.padEnd(7)} ${finding.rule}${who}`,
-      `               ${finding.evidence}`,
+      `    ${style(COLOR[finding.weight], finding.weight.padEnd(10))} ${finding.phase.padEnd(7)} ${finding.rule}${style('gray', who)}`,
+      `               ${style('dim', finding.evidence)}`,
     );
   }
   if (record.verdict === 'unknown' && record.findings.length === 0) {
@@ -209,6 +224,7 @@ export async function feedCommand(
     unknown: 0,
   };
   let detonated = 0;
+  const style = createStyler(deps.color === true);
   const detonateOne = async (
     spec: string,
     extra: Pick<FeedRecord, 'seq' | 'published'>,
@@ -232,7 +248,7 @@ export async function feedCommand(
     if (args.outPath !== undefined) {
       deps.append(args.outPath, `${line}\n`);
     }
-    deps.out(args.json ? `${line}\n` : formatRecord(record));
+    deps.out(args.json ? `${line}\n` : formatRecord(record, style));
     return true;
   };
 

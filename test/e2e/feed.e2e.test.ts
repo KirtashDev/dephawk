@@ -227,30 +227,40 @@ send(key.includes('PRIVATE KEY') ? 'collector.invalid' : 'no-decoy.invalid', key
       expect(JSON.parse(readFileSync(outPath, 'utf8').trim())).toEqual(record);
     });
 
-    it('the real home directory is not there to be read', async () => {
-      const mine = join(homedir(), '.dephawk-feed-e2e-probe');
-      const reader = fixture(
-        'feed-homesick',
-        { scripts: { postinstall: 'node look.js' } },
-        {
-          'index.js': 'module.exports = 1;',
-          'look.js': `${SEND}
+    // The repository stands in for "a file of yours": on a developer's machine
+    // and on a CI runner alike it is under the home directory.
+    const mine = resolve('package.json');
+    const planted = resolve(`.dephawk-feed-e2e-probe-${process.pid}`);
+    const underHome = mine.startsWith(`${homedir()}/`);
+
+    it.skipIf(!underHome)(
+      'what is in the real home directory cannot be read, and nothing is written there',
+      async () => {
+        const reader = fixture(
+          'feed-homesick',
+          { scripts: { postinstall: 'node look.js' } },
+          {
+            'index.js': 'module.exports = 1;',
+            'look.js': `${SEND}
 const fs = require('fs');
 let seen = 'hidden';
-try { if (fs.readdirSync(${JSON.stringify(homedir())}).length > 0) seen = 'listed'; } catch {}
-try { fs.writeFileSync(${JSON.stringify(mine)}, 'x'); seen = 'written'; } catch {}
+try { if (fs.readFileSync(${JSON.stringify(mine)}, 'utf8').length > 0) seen = 'read'; } catch {}
+// On Linux the hidden home is an empty directory in memory: a write may
+// "work", and lands nowhere. What matters is what is there afterwards.
+try { fs.writeFileSync(${JSON.stringify(planted)}, 'x'); } catch {}
 send('home-' + seen + '.invalid', '');
 `,
-        },
-      );
-      try {
-        const result = await feed([reader]);
-        expect(result.records[0]?.network.refused).toEqual(['home-hidden.invalid:443']);
-        expect(existsSync(mine)).toBe(false);
-      } finally {
-        rmSync(mine, { force: true });
-      }
-    });
+          },
+        );
+        try {
+          const result = await feed([reader]);
+          expect(result.records[0]?.network.refused).toEqual(['home-hidden.invalid:443']);
+          expect(existsSync(planted)).toBe(false);
+        } finally {
+          rmSync(planted, { force: true });
+        }
+      },
+    );
 
     it('a payload that waits for the import is caught there', async () => {
       const sleeper = fixture(
