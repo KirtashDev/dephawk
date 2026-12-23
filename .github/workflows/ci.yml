@@ -39,18 +39,12 @@ jobs:
       - name: Build
         run: npm run build
 
-      # `--sandbox` on Linux is bubblewrap, which needs unprivileged user
-      # namespaces. The runner's own setting is changed only if bubblewrap
-      # cannot make a sandbox without it, and the log says which happened.
+      # `--sandbox` on Linux is bubblewrap. The runner can make a sandbox as it
+      # is; this only checks that it still can, so the e2e below means something.
       - name: Sandbox prerequisites
         run: |
           command -v bwrap > /dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
-          if bwrap --ro-bind / / true; then
-            echo "bubblewrap works as the runner is"
-          else
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            bwrap --ro-bind / / true
-          fi
+          bwrap --ro-bind / / true
 
       - name: Test (with coverage)
         env:

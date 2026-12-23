@@ -24,6 +24,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   wrote it — makes that package a party to the call, asked like the rest.
   Covers `require`, `Module._load`, `process.getBuiltinModule`, a property
   descriptor, `fs.promises`, and on Node 24+ and Deno an ES `import`.
+- **A `deno` child process is followed.** Deno reads `--require` from
+  `NODE_OPTIONS`, and nothing else in the environment loads code into it. The
+  environment dephawk gives a tree now carries `--require
+dist/deno-preload.cjs` beside its `--import`: the monitor when the runtime is
+  Deno, an empty file to Node, ignored by Bun. A child is reached however it is
+  started — with an emptied environment (it is put back), through a shell
+  string, under another name. Five declared gaps of the red-team suite close;
+  a sixth case, the shell string, is added.
 - **`--sandbox`: the operating system's sandbox, set from your policy.**
   `dephawk run --sandbox` and `dephawk guard --sandbox` run the whole process
   tree under `sandbox-exec` (macOS) or bubblewrap (Linux). What the policy
@@ -76,6 +84,21 @@ true`. ([`docs/adr/0015`](docs/adr/0015-known-malware-before-the-install.md))
   modules above) is now the patched function. That was a declared gap.
 - A dependency's `require` of one of those built-ins costs about 12 µs more,
   once per module: the stack is read to see who is asking.
+
+### Fixed
+
+- **A worker with its own `execArgv` did not start on a hardened run.** With
+  `--harden-keep spawn`, the permission-model flags carried beside dephawk's
+  `--import` were added to the worker's `execArgv` as if they were loaders —
+  `--import=--permission` — and the worker died with `Cannot find package
+'--permission'`. Only the loader goes there now; a worker is under its
+  process's permission model already. (0.16.0)
+- **An ES import of `node:fs` inside `register.js` is now a failing test.** One
+  static import there makes the runtime build the module's ES facade before
+  anything is patched, and every `import { readFileSync }` in a dependency then
+  gets the original. It was added and caught, on Bun, by the red-team suite
+  while this release was being written; the bundle's static imports are now
+  asserted.
 
 ## [0.16.0] — 2026-12-23
 

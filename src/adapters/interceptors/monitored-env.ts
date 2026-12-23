@@ -21,6 +21,44 @@
  * tested without spawning anything.
  */
 import { fileURLToPath } from 'node:url';
+import { loadBuiltin } from './support.js';
+
+/**
+ * The file a `deno` child is reached through, beside `register.js`.
+ *
+ * Deno has no variable of its own that loads code, but it reads `--require`
+ * from `NODE_OPTIONS` (and ignores `--import` there). So `NODE_OPTIONS` carries
+ * both: `--import register.js` for Node, and `--require deno-preload.cjs`,
+ * which loads the same monitor when the runtime is Deno and is an empty file
+ * to Node. An environment is inherited however a child is started — through a
+ * shell, under another name — which an argument on the command line is not.
+ */
+export const DENO_PRELOAD = 'deno-preload.cjs';
+
+/** `--require <path>` for the preload beside `registerUrl`, or null if it is not there. */
+export function denoRequireFragment(registerUrl: string): string | null {
+  let path: string;
+  try {
+    path = fileURLToPath(new URL(`./${DENO_PRELOAD}`, registerUrl));
+  } catch {
+    return null;
+  }
+  // A `--require` of a file that is not there stops every Node process in the
+  // tree at start-up. Better no Deno children than that.
+  // `fs` through `loadBuiltin`, never a static `import`: this file is part of
+  // `register.js`, and an ES import of `node:fs` there makes the runtime build
+  // the module's ES facade before anything is patched — after which every
+  // `import { readFileSync } from 'node:fs'` in a dependency gets the original.
+  // (The red-team suite caught exactly that, on Bun, when this was an import.)
+  const fs = loadBuiltin<{ existsSync(path: string): boolean }>('fs');
+  if (!fs.existsSync(path)) {
+    return null;
+  }
+  const quoted = /[\s"\\]/.test(path)
+    ? `"${path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+    : path;
+  return `--require ${quoted}`;
+}
 
 /** The parts of the environment that must reach every child process. */
 export interface MonitoringEnv {
@@ -29,11 +67,22 @@ export interface MonitoringEnv {
    * that loads dephawk and, on a hardened run, the permission-model flags.
    */
   readonly imports: readonly string[];
+  /**
+   * Fragments that belong in `NODE_OPTIONS` and nowhere else: the `--require`
+   * of dephawk's Deno preload. Deno reads `--require` from `NODE_OPTIONS` (and
+   * ignores `--import` there), so it is how a `deno` child is reached; Node
+   * loads the file and finds nothing in it. Kept apart from `imports` because
+   * those also become a worker's `execArgv`, where this has no business.
+   */
+  readonly requires?: readonly string[];
   /** `DEPHAWK_*` variables, captured before untrusted code could touch them. */
   readonly variables: Readonly<Record<string, string>>;
 }
 
 const IMPORT_FLAG = /--import(?:=|\s+)(\S+)/g;
+/** dephawk's own `--require` of its Deno preload, quoted or not. */
+const DENO_REQUIRE_FLAG =
+  /--require(?:=|\s+)(?:"(?:[^"\\]|\\.)*deno-preload\.cjs"|\S*deno-preload\.cjs)/g;
 /**
  * Node's permission-model flags. A hardened run (`dephawk run --harden`) puts
  * them in `NODE_OPTIONS`, and they are part of what a child must not be
@@ -80,6 +129,16 @@ export function captureMonitoringEnv(
     imports.push(...[...options.matchAll(PERMISSION_FLAG)].map((match) => match[0]));
   }
 
+  const requires = [...options.matchAll(DENO_REQUIRE_FLAG)].map((match) => match[0]);
+  // `node --import dephawk/register app.js`: nothing put the preload into
+  // `NODE_OPTIONS`, and a `deno` child still has to find it there.
+  if (registerUrl !== undefined && requires.length === 0) {
+    const own = denoRequireFragment(registerUrl);
+    if (own !== null) {
+      requires.push(own);
+    }
+  }
+
   const variables: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     if ((key.startsWith(DEPHAWK_PREFIX) || PINNED.has(key)) && value !== undefined) {
@@ -87,7 +146,7 @@ export function captureMonitoringEnv(
     }
   }
 
-  return { imports, variables };
+  return { imports, requires, variables };
 }
 
 /**
@@ -100,6 +159,23 @@ export function captureMonitoringEnv(
  * something. Reading only the handful of names we care about avoids inventing
  * findings that never happened.
  */
+/**
+ * The fragments that load dephawk, as opposed to the permission-model flags
+ * that ride in `imports` beside them. Only these become a worker's `execArgv`:
+ * a worker is under its process's permission model already, and a flag such as
+ * `--permission` rewritten as `--import=--permission` is a module that does not
+ * exist — which is how a hardened run with workers kept failed to start any
+ * worker that named its own `execArgv` (0.16.0).
+ */
+function loaderFragments(monitoring: MonitoringEnv): readonly string[] {
+  return monitoring.imports.filter((fragment) => fragment.startsWith('--import'));
+}
+
+/** Everything that must be in a child's `NODE_OPTIONS`. */
+function nodeOptionFragments(monitoring: MonitoringEnv): readonly string[] {
+  return [...monitoring.imports, ...(monitoring.requires ?? [])];
+}
+
 export function missingMonitoring(
   env: NodeJS.ProcessEnv,
   monitoring: MonitoringEnv,
@@ -113,7 +189,9 @@ export function missingMonitoring(
   }
 
   const nodeOptions = env['NODE_OPTIONS'] ?? '';
-  const absent = monitoring.imports.filter((flag) => !nodeOptions.includes(flag));
+  const absent = nodeOptionFragments(monitoring).filter(
+    (flag) => !nodeOptions.includes(flag),
+  );
   if (absent.length > 0) {
     missing.push([
       'NODE_OPTIONS',
@@ -175,7 +253,7 @@ export function restoreWorkerOptions(
     // execArgv would otherwise apply — the caller's, or the parent's — so any
     // other flags on it survive.
     const base = explicit ?? [...baseExecArgv];
-    const missing = monitoring.imports
+    const missing = loaderFragments(monitoring)
       .map(asRequireFlag)
       .filter((flag) => !execArgvLoads(base, flag));
     if (missing.length > 0) {
@@ -186,7 +264,7 @@ export function restoreWorkerOptions(
     // A file-based worker with an explicit execArgv: `--import` works for it,
     // and only an explicit array can be missing the flag (no array inherits the
     // parent's, which already carries monitoring).
-    const missing = monitoring.imports
+    const missing = loaderFragments(monitoring)
       .map(asExecArgvFlag)
       .filter((flag) => !execArgvLoads(explicit, flag));
     if (missing.length > 0) {
@@ -281,7 +359,9 @@ export function restoreMonitoring(
   }
 
   const nodeOptions = env['NODE_OPTIONS'] ?? '';
-  const missing = monitoring.imports.filter((flag) => !nodeOptions.includes(flag));
+  const missing = nodeOptionFragments(monitoring).filter(
+    (flag) => !nodeOptions.includes(flag),
+  );
   if (missing.length > 0) {
     env['NODE_OPTIONS'] = [nodeOptions, ...missing]
       .filter((part) => part !== '')
