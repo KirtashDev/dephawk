@@ -28,6 +28,18 @@ import { EVAL_FRAME } from '../interceptors/support.js';
  */
 const NODE_MODULES = 'node_modules/';
 
+/**
+ * How many distinct stacks to remember the attribution of.
+ *
+ * Parsing is a pure function of the stack string, and a dependency that does
+ * the same thing in a loop produces the same string every time — measured, the
+ * parse was ~14% of the cost of a recorded call. Only *this* class is cached:
+ * the decorators around it consult state that changes (the names `vm` has been
+ * handed, the scheduling context of the current turn) and must run every time.
+ * The key is the full stack, so two call sites never share an entry.
+ */
+const ATTRIBUTION_CACHE_SIZE = 256;
+
 export interface StackAttributorOptions {
   /** dephawk's own package name, whose frames are skipped. */
   readonly selfPackage?: string;
@@ -67,6 +79,7 @@ export class StackAttributor implements Attributor {
   private readonly selfPackage: string;
   private readonly selfRoot: string | null;
   private readonly maxFrames: number;
+  private readonly cache = new Map<string, Attribution>();
 
   constructor(options: StackAttributorOptions = {}) {
     this.selfPackage = options.selfPackage ?? 'dephawk';
@@ -75,6 +88,19 @@ export class StackAttributor implements Attributor {
   }
 
   attribute(rawStack: string): Attribution {
+    const cached = this.cache.get(rawStack);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const attribution = this.parse(rawStack);
+    if (this.cache.size >= ATTRIBUTION_CACHE_SIZE) {
+      this.cache.clear(); // crude, bounded, and a miss only costs a re-parse
+    }
+    this.cache.set(rawStack, attribution);
+    return attribution;
+  }
+
+  private parse(rawStack: string): Attribution {
     const frames: string[] = [];
     let attributed: string | null = null;
     let sawApplication = false;
@@ -116,7 +142,7 @@ export class StackAttributor implements Attributor {
           : sawApplication
             ? 'application'
             : 'unknown';
-    return { package: attributed, origin, frames };
+    return { package: attributed, origin, frames: Object.freeze(frames) };
   }
 
   private classify(frame: string): FrameKind {

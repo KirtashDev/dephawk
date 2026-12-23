@@ -5,6 +5,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+The first step of the next interceptor generation: the contract every later
+layer builds on, and a way to measure what each one costs. Reasoning in
+[`docs/adr/0008`](docs/adr/0008-interceptor-surfaces-and-teardown.md).
+
+### Security
+
+- **The exit listeners were an off switch.** dephawk reported on exit from
+  listeners on `process`, and they called `monitor.stop()` first.
+  `process.listeners('exit')` hands a listener to any code that asks, so a
+  dependency that ran them by hand restored every built-in for the rest of the
+  run — a denied read went through **unblocked under `--enforce`**, in
+  standalone mode and under `dephawk run` alike — and in standalone mode spent
+  the one report on an empty run. The listeners no longer uninstall anything,
+  guard mode installs no `exit` listener at all, and the standalone report is
+  printed again whenever there are events the last one did not cover.
+  Reproduced against 0.15.0; `test/e2e/exit-listener-teardown` fails without
+  the fix.
+
+### Added
+
+- **`dephawk doctor [node|bun|deno] [--json]`.** Installs every interceptor in a
+  real runtime and prints what was hooked, what that runtime does not have, and
+  what failed — the coverage table, asked of the runtime instead of written by
+  hand. Exits 1 if an interceptor failed to install.
+- **Interceptors report their surfaces.** `CapabilityInterceptor.surfaces()` and
+  `Monitor.health()` say, member by member, whether a hook is `installed`,
+  `absent` on this runtime, or `displaced` by something written over it. Every
+  built-in interceptor gets this without a line of its own: `patchMethod`
+  records what it replaces.
+- **`npm run bench`.** Cold start, per-call latency and memory, bare against
+  monitored, on every runtime on PATH. See
+  [`docs/benchmarks.md`](docs/benchmarks.md).
+
+### Changed
+
+- **One interceptor failing to install no longer takes the rest down.** Each is
+  installed on its own. In observe mode dephawk says which one failed and keeps
+  monitoring with the others; under `--enforce` it refuses to start, naming the
+  interceptor, rather than enforce with a hole.
+- **A repeated event costs about a third less.** Stack attribution and secret
+  redaction are pure functions of their input and are now remembered for inputs
+  already seen: 32 µs to 20 µs per recorded call on Node 24 (41 µs to 29 µs
+  streaming to the guard sink). A detail that needed redacting is never kept.
+
 ## [0.15.0] — 2026-11-22
 
 The first npm release since 0.12.0: it also ships everything listed under

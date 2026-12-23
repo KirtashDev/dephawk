@@ -1,4 +1,11 @@
-import type { CapabilityInterceptor } from '../../application/ports.js';
+import type {
+  CapabilityInterceptor,
+  Decision,
+  Disposable,
+  InterceptedCall,
+  SurfaceState,
+} from '../../application/ports.js';
+import { surfacesOf, withOwner } from './support.js';
 import { FsInterceptor } from './fs.interceptor.js';
 import { NetInterceptor } from './net.interceptor.js';
 import { SocketInterceptor } from './socket.interceptor.js';
@@ -75,7 +82,7 @@ export { BunInterceptor } from './bun.interceptor.js';
 export function createInterceptors(
   options: InterceptorOptions = {},
 ): CapabilityInterceptor[] {
-  return [
+  return withSurfaces([
     new SchedulerInterceptor(),
     new FsInterceptor(options),
     new NetInterceptor(),
@@ -98,5 +105,29 @@ export function createInterceptors(
     new InspectorInterceptor(),
     new EnvInterceptor(),
     new OsInterceptor(),
-  ];
+  ]);
+}
+
+/**
+ * Give every interceptor a `surfaces()` report without any of them having to
+ * write one.
+ *
+ * Almost every hook goes through `patchMethod`, which records what it replaced
+ * under whichever interceptor is installing at that moment. Wrapping `install`
+ * is what names that moment. An interceptor that already implements `surfaces`
+ * (because it hooks something `patchMethod` does not see — a proxy, a guarded
+ * accessor) keeps its own and has the recorded ones added to it.
+ */
+function withSurfaces(
+  interceptors: readonly CapabilityInterceptor[],
+): CapabilityInterceptor[] {
+  return interceptors.map((interceptor) => ({
+    name: interceptor.name,
+    install: (record: (call: InterceptedCall) => Decision): Disposable =>
+      withOwner(interceptor.name, () => interceptor.install(record)),
+    surfaces: (): readonly SurfaceState[] => [
+      ...(interceptor.surfaces?.() ?? []),
+      ...surfacesOf(interceptor.name),
+    ],
+  }));
 }

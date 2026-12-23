@@ -10,6 +10,7 @@ import type {
   Disposable,
   EventSink,
   InterceptedCall,
+  InterceptorHealth,
   Reporter,
 } from './ports.js';
 
@@ -34,19 +35,57 @@ export interface MonitorDeps {
 export class Monitor {
   private readonly deps: MonitorDeps;
   private installations: readonly Disposable[] | undefined;
+  /** Interceptors whose `install` threw on the last {@link start}, with why. */
+  private failures: ReadonlyMap<string, string> = new Map();
 
   constructor(deps: MonitorDeps) {
     this.deps = deps;
   }
 
-  /** Install all interceptors. Idempotent. */
+  /**
+   * Install all interceptors. Idempotent.
+   *
+   * Each one is installed on its own: an interceptor that throws — a built-in
+   * that does not exist on this runtime, or one that refuses to load in a
+   * worker thread — is noted in {@link health} and the rest still go in. The
+   * alternative was all-or-nothing, and the nothing happened: one eager
+   * `require` that throws inside a worker once took the whole monitor down with
+   * it, so every worker ran unwatched. Whether a degraded monitor is acceptable
+   * is the caller's decision, not this method's — it reports, it does not judge.
+   */
   start(): void {
     if (this.installations !== undefined) {
       return;
     }
-    this.installations = this.deps.interceptors.map((interceptor) =>
-      interceptor.install((call) => this.record(call)),
-    );
+    const installations: Disposable[] = [];
+    const failures = new Map<string, string>();
+    for (const interceptor of this.deps.interceptors) {
+      try {
+        installations.push(interceptor.install((call) => this.record(call)));
+      } catch (error) {
+        failures.set(interceptor.name, describeError(error));
+      }
+    }
+    this.installations = installations;
+    this.failures = failures;
+  }
+
+  /**
+   * How installation went, interceptor by interceptor, and where each hook
+   * stands now. Before {@link start} every interceptor reads as not installed.
+   */
+  health(): readonly InterceptorHealth[] {
+    const started = this.installations !== undefined;
+    return this.deps.interceptors.map((interceptor) => {
+      const error = this.failures.get(interceptor.name);
+      const installed = started && error === undefined;
+      return {
+        name: interceptor.name,
+        installed,
+        ...(error === undefined ? {} : { error }),
+        surfaces: installed ? safeSurfaces(interceptor) : [],
+      };
+    });
   }
 
   /**
@@ -115,5 +154,27 @@ export class Monitor {
   /** The events recorded so far. */
   snapshot(): ReturnType<EventSink['snapshot']> {
     return this.deps.sink.snapshot();
+  }
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  try {
+    return String(error);
+  } catch {
+    return 'unknown error';
+  }
+}
+
+/** An interceptor's own report must not be able to break the health check. */
+function safeSurfaces(
+  interceptor: CapabilityInterceptor,
+): ReturnType<NonNullable<CapabilityInterceptor['surfaces']>> {
+  try {
+    return interceptor.surfaces?.() ?? [];
+  } catch {
+    return [];
   }
 }

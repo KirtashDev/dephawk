@@ -187,6 +187,123 @@ describe('Monitor lifecycle', () => {
   });
 });
 
+describe('Monitor install isolation', () => {
+  function wireMany(interceptors: MonitorDeps['interceptors']): Monitor {
+    return new Monitor({
+      policyEngine: new StubPolicyEngine({ allowed: true, sensitive: false }),
+      sink: new FakeSink(),
+      attributor: new FakeAttributor({
+        package: null,
+        origin: 'application',
+        frames: [],
+      }),
+      clock: new FakeClock(),
+      mode: 'observe',
+      interceptors,
+      reporters: [],
+    });
+  }
+
+  const failing = (
+    name: string,
+    error: unknown,
+  ): MonitorDeps['interceptors'][number] => ({
+    name,
+    install: () => {
+      throw error;
+    },
+  });
+
+  it('installs the rest when one interceptor throws', () => {
+    const before = new FakeInterceptor('before');
+    const after = new FakeInterceptor('after');
+    const monitor = wireMany([
+      before,
+      failing('broken', new Error('no such module')),
+      after,
+    ]);
+
+    expect(() => monitor.start()).not.toThrow();
+    expect(before.installed).toBe(1);
+    expect(after.installed).toBe(1);
+  });
+
+  it('reports which interceptor failed and why', () => {
+    const monitor = wireMany([
+      new FakeInterceptor('ok'),
+      failing('broken', new Error('no such module')),
+    ]);
+    monitor.start();
+
+    expect(monitor.health()).toEqual([
+      { name: 'ok', installed: true, surfaces: [] },
+      { name: 'broken', installed: false, error: 'no such module', surfaces: [] },
+    ]);
+  });
+
+  it('describes a thrown non-Error without throwing itself', () => {
+    const monitor = wireMany([failing('odd', 'plain string')]);
+    monitor.start();
+    expect(monitor.health()[0]?.error).toBe('plain string');
+  });
+
+  it('survives a thrown value that cannot be stringified', () => {
+    const hostile = {
+      toString(): string {
+        throw new Error('nope');
+      },
+    };
+    const monitor = wireMany([failing('odd', hostile)]);
+    monitor.start();
+    expect(monitor.health()[0]?.error).toBe('unknown error');
+  });
+
+  it('reads as not installed before start and after stop', () => {
+    const monitor = wireMany([new FakeInterceptor('ok')]);
+    expect(monitor.health()[0]?.installed).toBe(false);
+    monitor.start();
+    expect(monitor.health()[0]?.installed).toBe(true);
+    monitor.stop();
+    expect(monitor.health()[0]?.installed).toBe(false);
+  });
+
+  it('disposes only what was installed', () => {
+    const ok = new FakeInterceptor('ok');
+    const monitor = wireMany([failing('broken', new Error('x')), ok]);
+    monitor.start();
+    expect(() => monitor.stop()).not.toThrow();
+    expect(ok.disposed).toBe(1);
+  });
+
+  it('includes the surfaces an interceptor reports', () => {
+    const monitor = wireMany([
+      {
+        name: 'fs',
+        install: () => ({ dispose: () => undefined }),
+        surfaces: () => [{ id: 'node:fs.readFileSync', state: 'installed' as const }],
+      },
+    ]);
+    monitor.start();
+    expect(monitor.health()[0]?.surfaces).toEqual([
+      { id: 'node:fs.readFileSync', state: 'installed' },
+    ]);
+  });
+
+  it('does not let a broken surfaces() break the health check', () => {
+    const monitor = wireMany([
+      {
+        name: 'fs',
+        install: () => ({ dispose: () => undefined }),
+        surfaces: () => {
+          throw new Error('boom');
+        },
+      },
+    ]);
+    monitor.start();
+    expect(monitor.health()[0]).toEqual({ name: 'fs', installed: true, surfaces: [] });
+  });
+});
+
 describe('Monitor.report', () => {
   it('runs every reporter over the snapshot', async () => {
     const { monitor, reporter } = wire({});

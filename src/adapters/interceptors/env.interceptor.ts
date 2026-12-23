@@ -7,6 +7,7 @@ import {
   loadBuiltin,
   report,
   type RecordFn,
+  noteSurface,
 } from './support.js';
 
 /**
@@ -322,8 +323,10 @@ export class EnvInterceptor implements CapabilityInterceptor {
     });
 
     define(process, 'env', proxy);
+    const forget = noteSurface('process.env', () => process.env === proxy);
     return {
       dispose(): void {
+        forget();
         define(process, 'env', original);
       },
     };

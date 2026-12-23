@@ -1,6 +1,7 @@
 import type { CapabilityInterceptor, Disposable } from '../../application/ports.js';
 import {
   blockedError,
+  noteSurface,
   patchMethod,
   report,
   restorer,
@@ -53,7 +54,7 @@ export class NetInterceptor implements CapabilityInterceptor {
     const globalObj = globalThis as { fetch?: typeof fetch };
     const originalFetch = globalObj.fetch;
     if (typeof originalFetch === 'function') {
-      globalObj.fetch = ((input: unknown, init?: unknown) => {
+      const patchedFetch = ((input: unknown, init?: unknown) => {
         const detail = describeFetch(input);
         const decision = report(record, 'net.connect', detail);
         if (!decision.allow) {
@@ -64,6 +65,10 @@ export class NetInterceptor implements CapabilityInterceptor {
           init,
         );
       }) as typeof fetch;
+      globalObj.fetch = patchedFetch;
+      restores.push(
+        noteSurface('globalThis.fetch', () => globalObj.fetch === patchedFetch),
+      );
       restores.push(() => {
         globalObj.fetch = originalFetch;
       });

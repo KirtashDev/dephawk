@@ -228,3 +228,46 @@ describe('StackAttributor — unknown origin', () => {
     ).toBe('dep');
   });
 });
+
+describe('StackAttributor — remembered stacks', () => {
+  const stack = [
+    'Error',
+    '    at readFileSync (node:fs:441:20)',
+    '    at steal (/app/node_modules/evil/index.js:3:6)',
+    '    at main (/app/index.js:1:1)',
+  ].join('\n');
+
+  it('gives the same answer for the same stack', () => {
+    const attributor = new StackAttributor({ selfRoot: null });
+    const first = attributor.attribute(stack);
+    const second = attributor.attribute(stack);
+
+    expect(first.package).toBe('evil');
+    expect(second).toEqual(first);
+  });
+
+  it('never lets one call site answer for another', () => {
+    const attributor = new StackAttributor({ selfRoot: null });
+    attributor.attribute(stack);
+    const other = attributor.attribute(stack.replace('evil', 'innocent'));
+
+    expect(other.package).toBe('innocent');
+  });
+
+  it('hands out frames a caller cannot alter for the next one', () => {
+    const attributor = new StackAttributor({ selfRoot: null });
+    const first = attributor.attribute(stack);
+
+    expect(() => (first.frames as string[]).push('at forged (/app/x.js:1:1)')).toThrow();
+    expect(attributor.attribute(stack).frames).toHaveLength(3);
+  });
+
+  it('stays correct past the size of its memory', () => {
+    const attributor = new StackAttributor({ selfRoot: null });
+    for (let i = 0; i < 600; i++) {
+      const result = attributor.attribute(stack.replace('evil', `pkg-${i}`));
+      expect(result.package).toBe(`pkg-${i}`);
+    }
+    expect(attributor.attribute(stack).package).toBe('evil');
+  });
+});

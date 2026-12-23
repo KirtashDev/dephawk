@@ -52,6 +52,81 @@ import {
 } from './adapters/agent-hook/hook.js';
 import type { AgentKind, HookPayload } from './adapters/agent-hook/hook.js';
 
+/** The runtimes `dephawk doctor <runtime>` can re-run itself under. */
+const DOCTOR_RUNTIMES: Readonly<Record<string, readonly string[]>> = {
+  node: ['node'],
+  bun: ['bun'],
+  deno: ['deno', 'run', '-A'],
+};
+
+/**
+ * `dephawk doctor` — install every interceptor and report what took.
+ *
+ * The answer to "what does dephawk actually hook here?" used to be a table in
+ * the README, written by hand and true of Node. This asks the runtime itself:
+ * it builds the same monitor `--import dephawk/register` builds, starts it, and
+ * prints each interceptor's surfaces — including the members this runtime does
+ * not have, which is the honest half of a coverage claim.
+ *
+ * With a runtime name it re-runs this same CLI under that runtime, so the
+ * report describes Bun or Deno rather than the Node that launched it.
+ */
+async function doctorSubcommand(argv: readonly string[]): Promise<number> {
+  const json = argv.includes('--json');
+  const runtime = argv.find((arg) => !arg.startsWith('-'));
+  if (runtime !== undefined) {
+    const launcher = DOCTOR_RUNTIMES[runtime];
+    if (launcher === undefined) {
+      process.stderr.write('usage: dephawk doctor [node|bun|deno] [--json]\n');
+      return 1;
+    }
+    const [command, ...prefix] = launcher as [string, ...string[]];
+    const self = fileURLToPath(import.meta.url);
+    return new Promise<number>((done) => {
+      const child = spawn(
+        command,
+        [...prefix, self, 'doctor', ...(json ? ['--json'] : [])],
+        { stdio: 'inherit' },
+      );
+      child.on('error', (error) => {
+        process.stderr.write(`dephawk: cannot run ${command}: ${error.message}\n`);
+        done(1);
+      });
+      child.on('exit', (code) => done(code ?? 1));
+    });
+  }
+
+  // Loaded here rather than at the top: the interceptor modules reach for a
+  // dozen built-ins as they evaluate, which no other subcommand needs.
+  const { buildMonitor } = await import('./composition/build-monitor.js');
+  const { buildDoctorReport, formatDoctorReport } =
+    await import('./adapters/reporting/doctor-format.js');
+  const monitor = buildMonitor({ policy: PERMISSIVE_POLICY, reporters: [] });
+  monitor.start();
+  let health;
+  try {
+    health = monitor.health();
+  } finally {
+    monitor.stop();
+  }
+  const versions = process.versions as Record<string, string | undefined>;
+  const name =
+    versions['bun'] !== undefined
+      ? 'bun'
+      : versions['deno'] !== undefined
+        ? 'deno'
+        : 'node';
+  const report = buildDoctorReport(health, {
+    name,
+    version: versions[name] ?? process.version,
+    platform: `${process.platform} ${process.arch}`,
+  });
+  process.stdout.write(
+    json ? `${JSON.stringify(report, null, 2)}\n` : formatDoctorReport(report),
+  );
+  return report.totals.failed > 0 ? 1 : 0;
+}
+
 /** Exit code when findings meet the `--fail-on` threshold. */
 const FINDINGS_EXIT_CODE = 2;
 
@@ -62,6 +137,7 @@ Usage:
   dephawk guard [options] <command> [args...]
   dephawk init  [--out <path>] [--force] <command> [args...]
   dephawk x     <package>[@version] [--enforce] [--json]
+  dephawk doctor [node|bun|deno] [--json]
   dephawk mcp
 
 Commands:
@@ -76,6 +152,9 @@ Commands:
   x       Install a package in a throwaway sandbox, run it under dephawk, and
           report what it actually does — a one-shot audit of a single package
           (e.g. \`npx dephawk x some-suspicious-pkg\`).
+  doctor  Install every interceptor in this runtime (or the one you name) and
+          say what was hooked, what the runtime does not have, and what failed.
+          Exits 1 if any interceptor failed to install.
   mcp     Run as an MCP server (stdio) so an AI coding agent can ask dephawk to
           audit what a command's dependencies do at runtime. Add it with
           \`claude mcp add dephawk -- npx -y dephawk mcp\`.
@@ -141,6 +220,9 @@ export async function run(argv: readonly string[]): Promise<number> {
   }
   if (subcommand === 'x') {
     return examineSubcommand(argv.slice(1));
+  }
+  if (subcommand === 'doctor') {
+    return doctorSubcommand(argv.slice(1));
   }
   if (subcommand === 'hook') {
     return hookSubcommand(argv.slice(1));

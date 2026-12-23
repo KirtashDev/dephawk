@@ -85,13 +85,51 @@ export interface Clock {
 }
 
 /**
+ * Where one member an interceptor hooks stands on this runtime — see
+ * {@link CapabilityInterceptor.surfaces}.
+ */
+export interface SurfaceState {
+  /** A readable name for the member: `node:fs.readFileSync`, `globalThis.fetch`. */
+  readonly id: string;
+  /**
+   * `installed` — dephawk's hook is the function in place. `displaced` —
+   * something has since been written over it (usually another instrumenting
+   * library wrapping on top, which still reaches dephawk's hook underneath).
+   * `absent` — the runtime has no such member, so nothing was hooked.
+   */
+  readonly state: 'installed' | 'displaced' | 'absent';
+}
+
+/**
  * An interceptor for one capability. `install` starts intercepting and returns
  * a handle to stop. The callback records the call and returns the decision the
  * interceptor must honour (throw/deny in enforce mode).
+ *
+ * The handle `install` returns is the *only* way to take the hooks back out,
+ * and it goes to the {@link import('./monitor.js').Monitor} alone. Nothing a
+ * monitored program can reach — a process listener, a global, an export — may
+ * lead to it: a dependency that can uninstall the monitor has no need to evade
+ * it.
  */
 export interface CapabilityInterceptor {
   readonly name: string;
   install(record: (call: InterceptedCall) => Decision): Disposable;
+  /**
+   * What this interceptor hooks and whether each hook is still in place.
+   * Optional: an interceptor that does not say is reported as installed with no
+   * detail. Cheap enough to call at startup and again at exit, never on the
+   * path of an intercepted call.
+   */
+  surfaces?(): readonly SurfaceState[];
+}
+
+/** How one interceptor's installation went — see {@link import('./monitor.js').Monitor.health}. */
+export interface InterceptorHealth {
+  readonly name: string;
+  /** False when `install` threw; {@link error} then says why. */
+  readonly installed: boolean;
+  readonly error?: string;
+  readonly surfaces: readonly SurfaceState[];
 }
 
 /** Presents the collected events (console, HTML, …). */

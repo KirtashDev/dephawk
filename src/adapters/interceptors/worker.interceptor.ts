@@ -1,5 +1,12 @@
 import type { CapabilityInterceptor, Disposable } from '../../application/ports.js';
-import { blockedError, report, restorer, type RecordFn, loadBuiltin } from './support.js';
+import {
+  blockedError,
+  report,
+  restorer,
+  type RecordFn,
+  loadBuiltin,
+  noteSurface,
+} from './support.js';
 
 const workerThreads = loadBuiltin('node:worker_threads');
 
@@ -87,7 +94,10 @@ export class WorkerInterceptor implements CapabilityInterceptor {
     Object.defineProperty(PatchedWorker, 'name', { value: 'Worker', configurable: true });
 
     define(mod, 'Worker', PatchedWorker);
-    return restorer([() => define(mod, 'Worker', Original)]);
+    return restorer([
+      () => define(mod, 'Worker', Original),
+      noteSurface('node:worker_threads.Worker', () => mod['Worker'] === PatchedWorker),
+    ]);
   }
 }
 

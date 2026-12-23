@@ -543,7 +543,8 @@ policy layer_, not an unbreakable sandbox:
   culprit's name.
 - Tampering with dephawk itself is anticipated too: events are written to the
   shared sink as they happen, so removing the exit handler cannot erase them,
-  and an inherited `DEPHAWK_MODE` can only make a child stricter, never looser.
+  _calling_ it early cannot switch the monitor off, and an inherited
+  `DEPHAWK_MODE` can only make a child stricter, never looser.
 - Paths are judged by what they **actually point at**: a link at a mundane name
   pointing at a secret is resolved and caught, and so is a write into a
   directory that links to one.
@@ -609,6 +610,14 @@ event as unknown origin (deny-by-default under `--enforce`) instead of trusting
 whichever frame survived. Deno’s own `Deno.*` APIs (`Deno.readTextFile`,
 `Deno.Command`) are not intercepted yet — its permission flags are the better
 guard for those.
+
+To see what is actually hooked on the runtime in front of you — member by
+member, including what that runtime does not have — ask it:
+
+```bash
+npx dephawk doctor          # this Node
+npx dephawk doctor bun      # or: deno
+```
 
 ## Roadmap
 

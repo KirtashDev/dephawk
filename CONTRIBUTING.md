@@ -73,6 +73,24 @@ action/run.sh    its body, so the logic is readable and runnable outside Actions
    `restorer`). Restore originals on `dispose`.
 3. Register it in `src/adapters/interceptors/index.ts`. Nothing in the core
    changes.
+4. Run `node dist/cli.js doctor` (and `doctor bun` / `doctor deno` if you have
+   them). Anything hooked through `patchMethod` is listed for you; a hook
+   installed another way — a proxy, a replaced class, a reassigned global —
+   needs one `noteSurface(id, isStillInPlace)` call, or the health check cannot
+   see it.
+5. Run `npm run bench` before and after if the hook sits on a path a
+   dependency calls in a loop. See [`docs/benchmarks.md`](docs/benchmarks.md).
+
+Two rules an interceptor must not break (see
+[`docs/adr/0008`](docs/adr/0008-interceptor-surfaces-and-teardown.md)):
+
+- The `Disposable` that `install` returns is the only way to take the hooks
+  out. Never hang it — or anything that calls it — on a `process` listener, a
+  global, or an export: whatever a monitored program can reach, a dependency
+  can call.
+- Decide whether a call is worth reporting **before** capturing a stack. The
+  capture is about half the cost of a recorded call; the common, mundane case
+  should not pay for it.
 
 ## Changing the GitHub Action
 

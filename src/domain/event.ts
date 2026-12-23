@@ -73,5 +73,28 @@ export function createEvent(input: CreateEventInput): DhEvent {
  * sequence or newline reaches a reporter, the drafted config, or the sink.
  */
 function clean(text: string): string {
-  return redactSecrets(stripControlChars(text));
+  if (knownClean.has(text)) {
+    return text;
+  }
+  const cleaned = redactSecrets(stripControlChars(text));
+  // Remember only strings that came through untouched. One that needed
+  // redacting is never kept — a cache of them would be a list of the secrets
+  // dephawk has seen, held for the life of the process.
+  if (cleaned === text && text.length <= CLEAN_MEMO_MAX_LENGTH) {
+    if (knownClean.size >= CLEAN_MEMO_SIZE) {
+      knownClean.clear();
+    }
+    knownClean.add(text);
+  }
+  return cleaned;
 }
+
+/**
+ * Strings already found to need no cleaning. Redaction runs a dozen regular
+ * expressions over every detail, and a dependency reading the same file or
+ * variable in a loop pays for all of them each time — measured at ~15% of a
+ * recorded call. Bounded, and cleared wholesale when full.
+ */
+const knownClean = new Set<string>();
+const CLEAN_MEMO_SIZE = 512;
+const CLEAN_MEMO_MAX_LENGTH = 512;
