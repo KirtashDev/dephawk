@@ -573,6 +573,16 @@ report still says which package's load the work began in:
 call is judged by the default policy either way. See
 [`docs/adr/0012`](docs/adr/0012-functions-with-no-author.md).
 
+**A floor under the policy.** dephawk decides per package, in JavaScript;
+native code is below it. `dephawk run --harden` also turns on the runtime's own
+permission system (Node 22.13+, Deno) for whatever your policy grants to no
+package — child processes and workers, native addons and WASI, the inspector —
+so the runtime itself refuses, in native code, whatever a dependency does to
+the JavaScript around it. It is per process, your own code included
+(`--harden-keep spawn` keeps what you need). What each layer stops, and what
+needs a container or sandbox around it, is in
+[`docs/hardening.md`](docs/hardening.md).
+
 **This is an honest threat model.** dephawk is a high-signal _tripwire and
 policy layer_, not an unbreakable sandbox:
 

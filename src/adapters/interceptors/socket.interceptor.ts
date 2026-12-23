@@ -11,6 +11,7 @@ import {
   loadBuiltin,
 } from './support.js';
 import { runWithCauses } from '../attribution/scheduling-context.js';
+import { datagramHandle } from './egress-core.js';
 import { inspectDatagram } from './egress.interceptor.js';
 import { noteDatagramSender, noteHandle, noteSocket } from './taint.js';
 
@@ -139,30 +140,6 @@ export class SocketInterceptor implements CapabilityInterceptor {
       restores.push(restore);
     }
   }
-}
-
-/**
- * The native handle under a `dgram` socket. Node keeps it in a state object
- * behind a private symbol; there is no public way to reach it.
- */
-function datagramHandle(socket: unknown): object | undefined {
-  if (typeof socket !== 'object' || socket === null) {
-    return undefined;
-  }
-  try {
-    for (const symbol of Object.getOwnPropertySymbols(socket)) {
-      const state: unknown = (socket as Record<symbol, unknown>)[symbol];
-      if (typeof state === 'object' && state !== null) {
-        const handle = (state as { handle?: unknown }).handle;
-        if (typeof handle === 'object' && handle !== null) {
-          return handle;
-        }
-      }
-    }
-  } catch {
-    /* an exotic socket: its sends are attributed by the live stack alone */
-  }
-  return undefined;
 }
 
 /** Per datagram socket: where it has sent, and the stack of the first send there. */

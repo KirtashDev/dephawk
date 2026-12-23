@@ -241,3 +241,56 @@ describe('restoreWorkerOptions', () => {
     expect(original).toEqual({ execArgv: [], env: {} });
   });
 });
+
+describe('a hardened run', () => {
+  const PERMISSION =
+    '--permission --allow-fs-read=* --allow-fs-write=* --allow-child-process';
+  const hardened: NodeJS.ProcessEnv = {
+    ...started,
+    NODE_OPTIONS: `--import ${REGISTER} ${PERMISSION}`,
+  };
+
+  it('counts the permission flags as part of what a child must carry', () => {
+    const monitoring = captureMonitoringEnv(hardened);
+
+    expect(monitoring.imports).toEqual([
+      `--import ${REGISTER}`,
+      '--permission',
+      '--allow-fs-read=*',
+      '--allow-fs-write=*',
+      '--allow-child-process',
+    ]);
+  });
+
+  it('puts the ceiling back into a child started without it', () => {
+    const monitoring = captureMonitoringEnv(hardened);
+
+    const { env, restored } = restoreMonitoring({ PATH: '/usr/bin' }, monitoring);
+
+    expect(restored).toContain('NODE_OPTIONS');
+    expect(env['NODE_OPTIONS']).toContain('--permission');
+    expect(env['NODE_OPTIONS']).toContain('--allow-fs-read=*');
+    expect(env['NODE_OPTIONS']).toContain(`--import ${REGISTER}`);
+  });
+
+  it('puts back a flag that was dropped on its own', () => {
+    const monitoring = captureMonitoringEnv(hardened);
+
+    const { env } = restoreMonitoring(
+      { ...hardened, NODE_OPTIONS: `--import ${REGISTER} --allow-fs-read=*` },
+      monitoring,
+    );
+
+    expect(env['NODE_OPTIONS']).toMatch(/--permission(\s|$)/);
+  });
+
+  it('insists on no permission flag when the model is not on', () => {
+    // Without `--permission` an `--allow-*` means nothing to Node.
+    const monitoring = captureMonitoringEnv({
+      ...started,
+      NODE_OPTIONS: `--import ${REGISTER} --allow-fs-read=/tmp`,
+    });
+
+    expect(monitoring.imports).toEqual([`--import ${REGISTER}`]);
+  });
+});

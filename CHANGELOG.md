@@ -71,6 +71,19 @@ native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
   - **`bun:ffi`** (and `Bun.FFI`): binding a library is `process.native`,
     reading memory at a raw address is `process.memory`. On Bun this was a way
     to call anything in libc with nothing in the report.
+- **`dephawk run --harden`** — put the runtime's own permission system under
+  dephawk's per-package decisions. For every class your policy grants to **no**
+  package — child processes and workers, native addons and WASI, the inspector
+  — Node (22.13+) is started without the matching `--allow-*`, and Deno with
+  `--deny-run` / `--deny-ffi`. The runtime refuses in native code, so nothing a
+  dependency does to the JavaScript around it matters, and it refuses in
+  observe mode too. It is per process: your own code is under the ceiling, and
+  `--harden-keep spawn,native,inspector` keeps what it needs. The flags travel
+  in `NODE_OPTIONS` and are put back into any child started without them. Bun
+  has no permission system; `--harden` refuses to run there rather than
+  pretend. See [`docs/hardening.md`](docs/hardening.md), which also says what
+  each layer — dephawk, the runtime, the OS — stops and does not, and
+  [`docs/adr/0013`](docs/adr/0013-a-runtime-ceiling-under-the-policy.md).
 - **A function made from a built-in remembers who made it.**
   `setTimeout(fs.readFileSync, 0, path)` has been attributed since 0.3; one
   `bind` was enough to lose the name again —
@@ -139,6 +152,12 @@ native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
 
 ### Fixed
 
+- **Under Node's permission model the native-handle scan was lost.**
+  `--permission` refuses `process.binding` to everyone, dephawk included, so 14
+  of the 19 egress hooks silently did not install and a write made on
+  `socket._handle` went unread again. The handle prototypes are now taken from
+  the process's own output streams, from the first TLS handle as it is made,
+  and from a datagram socket created for the purpose.
 - **An exit that skips the `exit` event took the report with it.** In
   standalone mode the report is written by an exit listener, and
   `process.reallyExit()`, `process.abort()`, `process.execve()` and a fatal
