@@ -53,6 +53,7 @@ const ask = (command: string, path: string, cwd = project) =>
     command,
     env: { PATH: path },
     cwd,
+    home: join(base, 'home'),
     registries: ['registry.npmjs.org'],
   });
 
@@ -63,6 +64,7 @@ describe.skipIf(process.platform === 'win32')('installerProfile', () => {
       roots: [join(prefix, 'lib', 'node_modules', 'npm')],
       registries: ['registry.npmjs.org'],
       projects: [project],
+      stores: [join(base, 'home', '.npm')],
     });
   });
 

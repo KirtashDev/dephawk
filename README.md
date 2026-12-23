@@ -198,10 +198,22 @@ host that is not its registry are always listed, whoever made them.
 `--show-installer` lists everything, and the HTML report always does
 ([`docs/adr/0019`](docs/adr/0019-the-installers-own-work-set-apart.md)).
 
-To **block** at install time, `--enforce` needs a policy that grants the
-package manager what an install needs — with none, npm is stopped at its own
-first read of `.npmrc`. `dephawk init npm ci` drafts that policy from a real
-run; `--sandbox` confines the install with no policy at all.
+To **block** at install time, add `--enforce` — no policy needed:
+
+```bash
+npx dephawk guard --enforce npm ci
+```
+
+The package manager is let do what an install consists of (its settings, its
+registry, unpacking, starting the scripts npm was told to run), **only in its
+own process and only when every frame of the call is its own code**; a
+lifecycle script that reads your `~/.ssh` key or `NPM_TOKEN`, or phones home,
+is refused in its own process. A script that loads npm's own libraries to do
+it gets nothing: it is not npm's process. `--strict-installer` gives the
+package manager no such allowance
+([`docs/adr/0020`](docs/adr/0020-what-the-installer-may-do.md)). A lifecycle
+script that is not JavaScript (`curl … | sh`) is outside what this layer sees —
+add `--sandbox` for the kernel to hold it.
 
 The sink is the one thing dephawk defends in **both** modes: a lifecycle script
 that tries to write to it — the obvious move for erasing its own tracks — is

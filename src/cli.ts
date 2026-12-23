@@ -75,7 +75,7 @@ import {
   runtimeName,
   withDenoCeiling,
 } from './composition/harden.js';
-import { PERMISSIVE_POLICY, type Mode } from './domain/policy.js';
+import { PERMISSIVE_POLICY, type Policy, type Mode } from './domain/policy.js';
 import { DEPHAWK_CONFIG_BASENAMES } from './domain/protected-path.js';
 import { FileConfigPolicyLoader } from './adapters/config/policy-loader.js';
 import { renderConfig } from './adapters/config/render-config.js';
@@ -278,6 +278,9 @@ Options:
   --show-installer       with \`guard\`: list the package manager's own calls
                          (its settings, its registry, the files it unpacks)
                          with the rest, instead of counting them in one line
+  --strict-installer     with \`guard\`: give the package manager nothing for
+                         being the package manager — its own calls need a grant
+                         in your policy like any other package's
 
 Exit codes:
   0   clean, or below the --fail-on level
@@ -413,13 +416,37 @@ export async function run(argv: readonly string[]): Promise<number> {
   const baselineRaw = recordPath ?? replayPath;
   const baselinePath = baselineRaw === undefined ? null : resolve(baselineRaw);
 
+  // `guard`: which package manager this is and where it lives, worked out
+  // before anything runs — so that nothing the install executes has a say in
+  // what counts as the installer, or in which hosts count as its registry.
+  const installer =
+    subcommand === 'guard'
+      ? installerProfile({
+          command,
+          env: process.env,
+          cwd: process.cwd(),
+          home: process.env['HOME'] ?? safeHome(),
+          registries: installRegistries(
+            process.cwd(),
+            process.env,
+            readLockfiles(process.cwd()).packages,
+          ),
+        })
+      : null;
+  // The policy the process tree is given says who the installer is, and the
+  // installer's own process then lets it do what an install consists of
+  // (ADR 0020). `--strict-installer` leaves that out: the package manager is
+  // judged by the policy like any other package, as it was before 0.17.1.
+  const treePolicy: Policy =
+    installer !== null && !parsed.strictInstaller ? { ...policy, installer } : policy;
+
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...(modeOverride === undefined ? {} : { DEPHAWK_MODE: modeOverride }),
     ...(drafting ? { DEPHAWK_MODE: 'observe' } : {}),
     // NODE_OPTIONS for Node, BUN_OPTIONS + tail calls off for Bun.
     ...runtimeLoaderEnv(process.env, registerUrl),
-    DEPHAWK_POLICY: JSON.stringify(policy),
+    DEPHAWK_POLICY: JSON.stringify(treePolicy),
     DEPHAWK_SINK: sink.path,
     // The resolved config path travels to the whole tree so `register.js` can
     // protect it: a dependency that rewrites `dephawk.config.js` grants itself
@@ -556,23 +583,6 @@ export async function run(argv: readonly string[]): Promise<number> {
     }
   }
 
-  // `guard`: which package manager this is and where it lives, worked out
-  // before anything runs — so that nothing the install executes has a say in
-  // what counts as the installer, or in which hosts count as its registry.
-  const installer =
-    subcommand === 'guard' && !parsed.showInstaller
-      ? installerProfile({
-          command,
-          env: process.env,
-          cwd: process.cwd(),
-          registries: installRegistries(
-            process.cwd(),
-            env,
-            readLockfiles(process.cwd()).packages,
-          ),
-        })
-      : null;
-
   const { code: exitCode, started } = await spawnMonitored(
     monitoredCommand,
     monitoredArgs,
@@ -582,9 +592,10 @@ export async function run(argv: readonly string[]): Promise<number> {
   // What the package manager did to be a package manager is set apart from
   // what is reported and gated on; the recording, the draft and the HTML
   // report keep every call.
+  const split = installer !== null && !parsed.showInstaller ? installer : null;
   const { shown, apart } =
-    installer === null ? { shown: events, apart: [] } : setApart(events, installer);
-  const apartNote = installer === null ? '' : describeApart(apart, installer);
+    split === null ? { shown: events, apart: [] } : setApart(events, split);
+  const apartNote = split === null ? '' : describeApart(apart, split);
   if (egress !== null) {
     process.stderr.write(egressSummary(egress.attempts()));
     await egress.close();
@@ -782,6 +793,8 @@ interface ParsedArgs {
   readonly advisoriesPrivate: readonly string[];
   /** `--show-installer`: list the package manager's own calls with the rest. */
   readonly showInstaller: boolean;
+  /** `--strict-installer`: judge the package manager by the policy alone. */
+  readonly strictInstaller: boolean;
 }
 
 /** Parse `[flags...] <command> [args...]`, or null (after printing an error). */
@@ -799,6 +812,7 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
   const hardenKeep: Sealable[] = [];
   let sandbox = false;
   let showInstaller = false;
+  let strictInstaller = false;
   const sandboxKeep: SandboxKeep[] = [];
   const sandboxRead: string[] = [];
   const sandboxWrite: string[] = [];
@@ -862,6 +876,11 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
     }
     if (flag === '--show-installer') {
       showInstaller = true;
+      args = args.slice(1);
+      continue;
+    }
+    if (flag === '--strict-installer') {
+      strictInstaller = true;
       args = args.slice(1);
       continue;
     }
@@ -1019,6 +1038,7 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
     advisoriesUrl,
     advisoriesPrivate,
     showInstaller,
+    strictInstaller,
   };
 }
 

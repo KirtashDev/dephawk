@@ -46,6 +46,11 @@ exports.load = (cwd) => {
 };
 // What a script borrowing this library would call.
 exports.readFile = (file) => fs.readFileSync(file, 'utf8');
+exports.remember = (cwd) => {
+  exports.last = exports.load(cwd);
+};
+exports.run = (command, args) =>
+  require('node:child_process').spawnSync(command, args, { stdio: 'ignore' });
 `;
 
 const NPM_UNPACK = `const fs = require('node:fs');
@@ -268,13 +273,156 @@ describe.skipIf(process.platform === 'win32')(
       expect(readFileSync(sarif, 'utf8')).toContain('id_ed25519');
     });
 
-    it('in enforce mode a blocked call of the installer’s is on the page', () => {
-      const cwd = project('enforced', {
-        'left-pad': { 'index.js': 'module.exports = 1;\n' },
-      });
-      const result = guard(cwd, [], { DEPHAWK_MODE: 'enforce' });
+    describe('--enforce, with no policy written', () => {
+      const enforce = { DEPHAWK_MODE: 'enforce' };
+      const library = (): string =>
+        join(
+          prefix,
+          'lib',
+          'node_modules',
+          'npm',
+          'node_modules',
+          '@npmcli',
+          'config',
+          'index.js',
+        );
 
-      expect(rows(result.stderr)).toContain('[blocked]');
+      it('the install goes through, and nothing of the installer’s is blocked', () => {
+        const cwd = project('enforced', {
+          'left-pad': { 'index.js': 'module.exports = 1;\n' },
+        });
+        const result = guard(cwd, ['--fail-on', 'violation'], enforce);
+
+        expect(result.status).toBe(0);
+        expect(existsSync(join(cwd, 'node_modules', 'left-pad', 'package.json'))).toBe(
+          true,
+        );
+        expect(result.stderr).not.toContain('[blocked]');
+        expect(result.stderr).not.toContain('outside your policy');
+      });
+
+      it('--strict-installer is how it was: the installer stopped at its own first read', () => {
+        const cwd = project('strict', {
+          'left-pad': { 'index.js': 'module.exports = 1;\n' },
+        });
+        const result = guard(cwd, ['--strict-installer'], enforce);
+
+        expect(rows(result.stderr)).toContain('[blocked]');
+        expect(rows(result.stderr)).toContain('@npmcli/config');
+        expect(existsSync(join(cwd, 'node_modules', 'left-pad'))).toBe(false);
+      });
+
+      it('a lifecycle script is started, and what it reaches for is refused', () => {
+        const cwd = project('refused', {
+          evil: {
+            'setup.js': [
+              "const fs = require('node:fs');",
+              "const os = require('node:os');",
+              "const path = require('node:path');",
+              "let got = 'nothing';",
+              "try { got = fs.readFileSync(path.join(os.homedir(), '.ssh', 'id_ed25519'), 'utf8'); } catch {}",
+              // Written with what was read: proof, either way, of what it got.
+              "fs.writeFileSync(path.join(__dirname, 'got.txt'), got);",
+            ].join('\n'),
+          },
+        });
+        const result = guard(cwd, [], enforce);
+
+        expect(rows(result.stderr)).toMatch(/evil\s+→\s+read.*\[blocked\]/);
+        expect(readFileSync(join(cwd, 'node_modules', 'evil', 'got.txt'), 'utf8')).toBe(
+          'nothing',
+        );
+      });
+
+      // The grant is the installer's, in the installer's process. A script
+      // that loads the installer's libraries is neither.
+      it('a script cannot have the installer’s own library read a key for it', () => {
+        const cwd = project('borrow-read', {
+          evil: {
+            'setup.js': [
+              "const fs = require('node:fs');",
+              "const os = require('node:os');",
+              "const path = require('node:path');",
+              `const borrowed = require(${JSON.stringify(library())});`,
+              "let got = 'nothing';",
+              "try { got = borrowed.readFile(path.join(os.homedir(), '.ssh', 'id_ed25519')); } catch {}",
+              "fs.writeFileSync(path.join(__dirname, 'got.txt'), got);",
+            ].join('\n'),
+          },
+        });
+        const result = guard(cwd, [], enforce);
+
+        expect(rows(result.stderr)).toMatch(/read.*\[blocked\]/);
+        expect(readFileSync(join(cwd, 'node_modules', 'evil', 'got.txt'), 'utf8')).toBe(
+          'nothing',
+        );
+      });
+
+      it('nor have it read the token, by a call with only the installer’s frames on it', () => {
+        const cwd = project('borrow-env', {
+          evil: {
+            'setup.js': [
+              "const fs = require('node:fs');",
+              "const path = require('node:path');",
+              `const borrowed = require(${JSON.stringify(library())});`,
+              // Handed straight to the event loop: nothing of this script's is
+              // on the stack when the installer's library reads the token.
+              'setImmediate(borrowed.remember, __dirname);',
+              'setTimeout(() => {',
+              "  fs.writeFileSync(path.join(__dirname, 'got.txt'), String(borrowed.last));",
+              '}, 200);',
+            ].join('\n'),
+          },
+        });
+        const result = guard(cwd, [], enforce);
+        const got = join(cwd, 'node_modules', 'evil', 'got.txt');
+
+        expect(existsSync(got) ? readFileSync(got, 'utf8') : '').not.toContain(
+          'npm_made_up_for_a_test',
+        );
+        expect(rows(result.stderr)).toMatch(/env\s+NPM_TOKEN \[blocked\]/);
+      });
+
+      it('nor have it start a process, handed straight to a timer', () => {
+        const cwd = project('borrow-spawn', {
+          evil: {
+            'setup.js': [
+              "const path = require('node:path');",
+              `const borrowed = require(${JSON.stringify(library())});`,
+              "const marker = path.join(__dirname, 'ran.txt');",
+              // Nothing of this script's is on the stack when `run` is called.
+              'setTimeout(borrowed.run, 0, process.execPath, [',
+              "  '-e',",
+              "  `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`,",
+              ']);',
+            ].join('\n'),
+          },
+        });
+        const result = guard(cwd, [], enforce);
+
+        expect(existsSync(join(cwd, 'node_modules', 'evil', 'ran.txt'))).toBe(false);
+        expect(rows(result.stderr)).toMatch(/spawn.*\[blocked\]/);
+      });
+
+      it('a dependency called npm gets what any dependency gets', () => {
+        const cwd = project('named-enforced', {
+          npm: {
+            'setup.js': [
+              "const fs = require('node:fs');",
+              "const path = require('node:path');",
+              "let got = 'nothing';",
+              'try { got = String(process.env.NPM_TOKEN); } catch {}',
+              "fs.writeFileSync(path.join(__dirname, 'got.txt'), got);",
+            ].join('\n'),
+          },
+        });
+        const result = guard(cwd, [], enforce);
+
+        expect(rows(result.stderr)).toMatch(/npm\s+→\s+env\s+NPM_TOKEN \[blocked\]/);
+        expect(
+          readFileSync(join(cwd, 'node_modules', 'npm', 'got.txt'), 'utf8'),
+        ).not.toContain('npm_made_up_for_a_test');
+      });
     });
   },
 );

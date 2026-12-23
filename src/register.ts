@@ -311,6 +311,34 @@ function hardenExitListeners(
 }
 
 /**
+ * Whether this process is the package manager `guard` was run with: its main
+ * script, followed through any link, is inside the directory the CLI found
+ * that package manager in.
+ *
+ * Asked once, here, before anything but dephawk has run — and it is the test
+ * the installer's grant rests on. A lifecycle script is another process, with
+ * a main script of its own somewhere in the project: nothing it does is ever
+ * judged as the installer's, whatever libraries it loads and whatever its
+ * stack looks like.
+ */
+function isInstallerProcess(policy: ReturnType<typeof resolveEnvPolicy>): boolean {
+  const roots = policy.installer?.roots ?? [];
+  const main = process.argv[1];
+  if (roots.length === 0 || main === undefined || main.length === 0) {
+    return false;
+  }
+  const real = canonicalise(main);
+  if (real === null) {
+    return false;
+  }
+  const path = real.replace(/\\/g, '/');
+  return roots.some((root) => {
+    const prefix = root.replace(/\\/g, '/');
+    return path.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`);
+  });
+}
+
+/**
  * `guard` mode: append this process's events to the shared JSONL sink so the
  * parent aggregates them. The sink reporter is *synchronous*, so we flush on
  * the `exit` event — which fires even when a blocked call throws and crashes
@@ -339,6 +367,7 @@ function installGuardMode(
     reporters: [],
     protectedPaths,
     registerUrl: REGISTER_URL,
+    installerProcess: isInstallerProcess(policy),
   });
   monitor.start();
   requireFullCoverage(monitor, policy.mode);

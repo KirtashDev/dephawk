@@ -11,6 +11,7 @@ import {
   type PackagePolicy,
   type Policy,
 } from '../../domain/policy.js';
+import type { InstallerProfile } from '../../domain/installer.js';
 
 /**
  * Defensive normalisation of untrusted config into a valid {@link Policy}.
@@ -27,6 +28,12 @@ import {
 export interface NormalizeOptions {
   /** Home directory `~/` expands to. Defaults to the current user's. */
   readonly homeDir?: string;
+  /**
+   * Keep `installer`. Only for the policy the CLI itself hands the process
+   * tree: in a config file the key is dropped like any other unknown one, so
+   * nothing a project commits can name a directory as "the package manager".
+   */
+  readonly fromCli?: boolean;
 }
 
 export function normalizePolicy(input: unknown, options: NormalizeOptions = {}): Policy {
@@ -54,12 +61,50 @@ export function normalizePolicy(input: unknown, options: NormalizeOptions = {}):
   }
 
   const authority = input['authority'];
+  const installer =
+    options.fromCli === true ? normalizeInstaller(input['installer']) : null;
   return {
     mode: normalizeMode(input['mode']) ?? PERMISSIVE_POLICY.mode,
     ...(authority === 'chain' || authority === 'caller' ? { authority } : {}),
+    ...(installer === null ? {} : { installer }),
     default: normalizePackagePolicy(input['default'], home),
     packages,
   };
+}
+
+/** A list of non-empty strings, or null when it is anything else. */
+function stringList(value: unknown): string[] | null {
+  return Array.isArray(value) &&
+    value.every((each) => typeof each === 'string' && each.length > 0)
+    ? (value as string[])
+    : null;
+}
+
+/**
+ * The package manager `guard` named, or null when it is not all there. A
+ * profile with a piece missing is dropped whole: half of one is a grant
+ * nobody decided on.
+ */
+function normalizeInstaller(input: unknown): InstallerProfile | null {
+  if (!isRecord(input)) {
+    return null;
+  }
+  const name = input['name'];
+  const roots = stringList(input['roots']);
+  const registries = stringList(input['registries']);
+  const projects = stringList(input['projects']);
+  const stores = stringList(input['stores']);
+  if (
+    typeof name !== 'string' ||
+    roots === null ||
+    roots.length === 0 ||
+    registries === null ||
+    projects === null ||
+    stores === null
+  ) {
+    return null;
+  }
+  return { name, roots, registries, projects, stores };
 }
 
 /** Replace a leading `~/` with the home directory. */

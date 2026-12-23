@@ -5,6 +5,8 @@
  * once at startup and handed to the {@link import('./policy-engine.js').RulePolicyEngine}.
  */
 
+import type { InstallerProfile } from './installer.js';
+
 /** Whether dephawk merely records (`observe`) or actively blocks (`enforce`). */
 export type Mode = 'observe' | 'enforce';
 
@@ -118,6 +120,13 @@ export type Authority = 'caller' | 'chain';
 /** The whole resolved policy. */
 export interface Policy {
   readonly mode: Mode;
+  /**
+   * The package manager `guard` was run with, and what it may do by being it.
+   * Never read from a config file: `dephawk guard` works it out from the
+   * command it is about to run and adds it to the policy the process tree is
+   * given. See {@link import('./installer.js').installerMay}.
+   */
+  readonly installer?: InstallerProfile;
   /** Defaults to `caller`. `dephawk init` drafts `chain`. */
   readonly authority?: Authority;
   /** Applied to any package not named in {@link packages}. */

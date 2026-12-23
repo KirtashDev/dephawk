@@ -51,7 +51,7 @@ export class DeferredAttributor implements Attributor {
   }
 
   attribute(rawStack: string): Attribution {
-    const direct = this.inner.attribute(rawStack);
+    const direct = this.withWhoScheduledIt(this.inner.attribute(rawStack));
     if (direct.origin === 'dependency') {
       return direct;
     }
@@ -98,5 +98,25 @@ export class DeferredAttributor implements Attributor {
       }
     }
     return direct;
+  }
+
+  /**
+   * A live stack that is the package manager's own, scheduled by somebody who
+   * is not: `setTimeout(npmsOwnSpawn, 0, 'sh', ['-c', …])` from code that got
+   * itself loaded into the package manager's process. The frames at the call
+   * are all the installer's; the hand that set it going is not. The installer
+   * is granted what it does as the installer, so the mark comes off.
+   */
+  private withWhoScheduledIt(direct: Attribution): Attribution {
+    if (direct.installer !== true) {
+      return direct;
+    }
+    const scheduled = schedulingStack();
+    if (scheduled === undefined) {
+      return direct;
+    }
+    return this.inner.attribute(scheduled).installer === false
+      ? { ...direct, installer: false }
+      : direct;
   }
 }

@@ -1,4 +1,7 @@
+import type { Capability } from './capability.js';
 import type { DhEvent } from './event.js';
+import { parseFlow } from './flow.js';
+import type { Origin } from './origin.js';
 import { extractHost, hostMatchesAny } from './host.js';
 import { detectTechnique } from './threat.js';
 
@@ -16,6 +19,15 @@ export interface InstallerProfile {
   readonly registries: readonly string[];
   /** The projects it installs into: it unpacks under their `node_modules`. */
   readonly projects: readonly string[];
+  /** Its own cache and store directories, where it keeps what it downloads. */
+  readonly stores: readonly string[];
+}
+
+/** As much of a call as deciding whose work it is takes. */
+export interface InstallerCall {
+  readonly capability: Capability;
+  readonly detail: string;
+  readonly origin: Origin;
 }
 
 export interface Apart {
@@ -27,40 +39,49 @@ export interface Apart {
 
 const windowsToPosix = (path: string): string => path.replaceAll('\\', '/');
 
-/**
- * `node:fs`, or a built-in with nowhere to point at: `Promise (<anonymous>)`,
- * which V8 also writes as line 0, column 0. Code that was `eval`ed has a line.
- */
-const isRuntimeFrame = (frame: string): boolean =>
-  /^at (?:async )?node:/.test(frame) ||
-  /^at [^()]* \(node:[^()]*\)$/.test(frame) ||
-  /^at [^()]* \(<anonymous>(?::0:0)?\)$/.test(frame) ||
-  /^at (?:async )?Promise\.[A-Za-z]+ \(index \d+\)$/.test(frame);
-
-/**
- * The script a frame says it is in, or null when the frame could be read two
- * ways.
- *
- * A frame is `at name (script:line:column)` or `at script:line:column`, and
- * both the name and the script's path are text a dependency chooses: a
- * function called `x (/usr/lib/node_modules/npm/a.js:1:1)`, a directory called
- * `y (`. So a frame with more than one ` (` is not read at all — it is nobody's,
- * and the call it belongs to is shown.
- */
-function scriptOf(frame: string): string | null {
-  const text = frame.trim().replace(/^at /, '');
-  const open = text.indexOf(' (');
-  if (open === -1) {
-    return text.replace(/^async /, '').replace(/^file:\/\//, '');
-  }
-  if (text.includes(' (', open + 1) || !text.endsWith(')')) {
-    return null;
-  }
-  return text.slice(open + 2, -1).replace(/^file:\/\//, '');
-}
+const withSlash = (directory: string): string =>
+  directory.endsWith('/') ? directory : `${directory}/`;
 
 function inside(path: string, directory: string): boolean {
-  return path.startsWith(directory.endsWith('/') ? directory : `${directory}/`);
+  return path.startsWith(withSlash(directory));
+}
+
+/** A frame with nowhere of its own to point at: the runtime's. */
+const RUNTIME_LOCATION = /^(?:node:[^()\s]*|<anonymous>(?::0:0)?|index \d+|native)$/;
+
+/**
+ * Whose a stack frame is, for telling the package manager's own calls apart:
+ * `own` when the script is in one of its directories, `runtime` for `node:fs`
+ * and for built-ins that point nowhere, `foreign` for anything else.
+ *
+ * A frame is `at name (script:line:column)` or `at script:line:column`, and
+ * both the name and the script's path are text the code being watched chooses:
+ * a function called `x (/usr/lib/node_modules/npm/a.js:1:1)`, a directory
+ * called `y (`. So the script is read from the first parenthesis, it has to
+ * *begin* with the installer's directory, and what follows that directory may
+ * hold no parenthesis at all. Anything that reads two ways is `foreign`.
+ * (The directory itself may: `C:/Program Files (x86)/nodejs/…` is one.)
+ *
+ * Expects forward slashes; `roots` too.
+ */
+export function frameOwner(
+  frame: string,
+  roots: readonly string[],
+): 'own' | 'runtime' | 'foreign' {
+  const text = frame.trim().replace(/^at /, '');
+  const open = text.indexOf('(');
+  const location = (
+    open !== -1 && text.endsWith(')')
+      ? text.slice(open + 1, -1)
+      : text.replace(/^async /, '')
+  ).replace(/^file:\/\/(?:\/(?=[A-Za-z]:))?/, '');
+  for (const root of roots) {
+    const prefix = withSlash(root);
+    if (location.startsWith(prefix)) {
+      return /[()]/.test(location.slice(prefix.length)) ? 'foreign' : 'own';
+    }
+  }
+  return RUNTIME_LOCATION.test(location) ? 'runtime' : 'foreign';
 }
 
 /**
@@ -72,17 +93,21 @@ function inside(path: string, directory: string): boolean {
  * depend on something called `npm`. Neither is in the directory the package
  * manager was started from.
  */
-function isInstallerStack(stack: readonly string[], roots: readonly string[]): boolean {
+export function isInstallerStack(
+  stack: readonly string[],
+  roots: readonly string[],
+): boolean {
   let own = false;
-  for (const frame of stack) {
-    if (isRuntimeFrame(frame.trim())) {
-      continue;
+  for (const line of stack) {
+    const frame = windowsToPosix(line.trim());
+    if (!frame.startsWith('at ')) {
+      continue; // the separator between a live stack and where it was scheduled
     }
-    const script = scriptOf(windowsToPosix(frame));
-    if (script === null || !roots.some((root) => inside(script, root))) {
+    const owner = frameOwner(frame, roots);
+    if (owner === 'foreign') {
       return false;
     }
-    own = true;
+    own ||= owner === 'own';
   }
   return own;
 }
@@ -92,9 +117,15 @@ function isInstallerConfig(path: string): boolean {
   return /(?:^|\/)\.?npmrc$/.test(path) || /(?:^|\/)\.yarnrc(?:\.yml)?$/.test(path);
 }
 
-/** A file under a project's `node_modules`: where an install unpacks. */
-function isUnpacked(path: string, projects: readonly string[]): boolean {
-  return projects.some((project) => inside(path, `${project}/node_modules`));
+/**
+ * Where an install puts what it downloads: under a project's `node_modules`,
+ * and in the package manager's own cache.
+ */
+function isUnpacked(path: string, profile: InstallerProfile): boolean {
+  return (
+    profile.projects.some((project) => inside(path, `${project}/node_modules`)) ||
+    profile.stores.some((store) => inside(path, store))
+  );
 }
 
 /**
@@ -103,26 +134,22 @@ function isUnpacked(path: string, projects: readonly string[]): boolean {
  * into `node_modules`.
  *
  * This is the half that does not rest on the stack. A script can load the
- * package manager's own libraries and have them act for it, and a stack is
- * only twelve frames deep; so being the installer's code is not enough to be
- * set apart. The call has to be one of these, and none of these is a way out
+ * package manager's own libraries and have them act for it, and a recorded
+ * stack is only twelve frames deep; so being the installer's code is not
+ * enough. The call has to be one of these, and none of these is a way out
  * with anything: a secret read is not a secret sent, the registries are the
  * hosts the install talks to anyway, and a file under `node_modules` is what
  * an install is for.
  *
- * Never set apart: a process started (that is how a lifecycle script begins),
- * anything actually blocked, anything outside the project, any host that is
- * not a registry, and any named technique — but one. Unpacking a package
- * writes its `package.json`, which is the `manifest-tamper` pattern exactly,
- * and every install does it.
+ * Never: a process started (that is how a lifecycle script begins), anything
+ * outside the project and the cache, any host that is not a registry, and any
+ * named technique — but one. Unpacking a package writes its `package.json`,
+ * which is the `manifest-tamper` pattern exactly, and every install does it.
  */
-function isInstallWork(event: DhEvent, profile: InstallerProfile): boolean {
-  if (event.blocked) {
-    return false;
-  }
-  const detail = windowsToPosix(event.detail);
-  const technique = detectTechnique(event.capability, event.detail, event.origin);
-  switch (event.capability) {
+export function isInstallWork(call: InstallerCall, profile: InstallerProfile): boolean {
+  const detail = windowsToPosix(call.detail);
+  const technique = detectTechnique(call.capability, call.detail, call.origin);
+  switch (call.capability) {
     case 'os.info':
       return true;
     case 'env.read':
@@ -130,30 +157,94 @@ function isInstallWork(event: DhEvent, profile: InstallerProfile): boolean {
     case 'fs.read':
       return (
         technique === null &&
-        (isInstallerConfig(detail) || profile.roots.some((root) => inside(detail, root)))
+        (isInstallerConfig(detail) ||
+          profile.roots.some((root) => inside(detail, root)) ||
+          profile.stores.some((store) => inside(detail, store)))
       );
     case 'fs.write':
       return (
         (technique === null || technique === 'manifest-tamper') &&
-        isUnpacked(detail, profile.projects)
+        isUnpacked(detail, profile)
       );
     case 'net.connect':
     case 'net.resolve':
       return (
         technique === null && hostMatchesAny(extractHost(detail), profile.registries)
       );
+    case 'process.native':
+      // A native addon out of its own directory: pnpm links files with one.
+      return technique === null && profile.roots.some((root) => inside(detail, root));
     default:
       return false;
   }
 }
 
-/** Whether an event is the package manager doing its own job. */
+/**
+ * What the package manager may do because it is the package manager: the
+ * install work above, and the two things an install cannot finish without —
+ * starting a process (a lifecycle script, `git`, a compiler), and sending its
+ * own credentials to its own registry.
+ *
+ * This is the question enforce mode asks, and it is asked only inside the
+ * package manager's own process, about a call whose whole stack is the package
+ * manager's — see `docs/adr/0020`. {@link isInstallWork} is the narrower
+ * question a report asks: a process started is granted here and still listed
+ * there, because it is the one thing the installer does that is worth reading.
+ *
+ * A named technique is never granted: `npm publish`, a detached process, a
+ * second runtime, a wiped home directory are refused to the installer as to
+ * anyone, and a secret sent anywhere but a registry is too.
+ */
+export function installerMay(call: InstallerCall, profile: InstallerProfile): boolean {
+  if (isInstallWork(call, profile)) {
+    return true;
+  }
+  if (detectTechnique(call.capability, call.detail, call.origin) !== null) {
+    return false;
+  }
+  if (call.capability === 'process.spawn') {
+    return true;
+  }
+  // The one raw binding a package manager's own code is known to ask for
+  // (pnpm 10 does): `util` inspects values and does no I/O. `fs`, `tcp_wrap`,
+  // `spawn_sync` and the rest stay refused, to the installer as to anyone.
+  if (call.capability === 'process.native') {
+    return call.detail === 'process.binding(util)';
+  }
+  if (call.capability === 'data.egress') {
+    const flow = parseFlow(call.detail);
+    return (
+      flow !== null && hostMatchesAny(extractHost(flow.destination), profile.registries)
+    );
+  }
+  return false;
+}
+
+/**
+ * Whether an event is the package manager doing its own job.
+ *
+ * A call that was actually blocked never is: it is why the install stopped.
+ * Nor is a call nobody could be named for. The installer's code counts
+ * whether it sits under a `node_modules` (and so reads as a dependency) or in
+ * a cache of its own (and reads as the application's).
+ */
 export function isInstallersOwn(event: DhEvent, profile: InstallerProfile): boolean {
   return (
-    event.origin === 'dependency' &&
+    !event.blocked &&
+    event.origin !== 'unknown' &&
     isInstallerStack(event.stack, profile.roots) &&
     isInstallWork(event, profile)
   );
+}
+
+/** The same profile with forward slashes, as frames and details are compared. */
+export function normaliseProfile(profile: InstallerProfile): InstallerProfile {
+  return {
+    ...profile,
+    roots: profile.roots.map(windowsToPosix),
+    projects: profile.projects.map(windowsToPosix),
+    stores: profile.stores.map(windowsToPosix),
+  };
 }
 
 /**
@@ -174,11 +265,7 @@ export function setApart(events: readonly DhEvent[], given: InstallerProfile): A
   if (given.roots.length === 0) {
     return { shown: [...events], apart };
   }
-  const profile = {
-    ...given,
-    roots: given.roots.map(windowsToPosix),
-    projects: given.projects.map(windowsToPosix),
-  };
+  const profile = normaliseProfile(given);
   for (const event of events) {
     (isInstallersOwn(event, profile) ? apart : shown).push(event);
   }
@@ -206,6 +293,7 @@ export function describeApart(
     [count('fs.read'), 'its settings'],
     [count('net.connect', 'net.resolve'), 'its registry'],
     [count('fs.write'), 'the files it unpacked'],
+    [count('process.native'), 'its own addons'],
   ]
     .filter(([calls]) => (calls as number) > 0)
     .map(([calls, what]) => `${String(what)} (${String(calls)})`);

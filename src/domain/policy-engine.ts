@@ -7,6 +7,7 @@ import { detectTechnique } from './threat.js';
 import { isDephawkConfigPath, protectedPathAffectedBy } from './protected-path.js';
 import { isCrossPackageWrite, packageOwningPath } from './package-dir.js';
 import { extractHost, hostMatchesAny } from './host.js';
+import { installerMay, normaliseProfile, type InstallerProfile } from './installer.js';
 import { pathMatchesAny } from './path-glob.js';
 import {
   destinationMatchesAny,
@@ -46,10 +47,25 @@ export interface PolicyEngine {
 export class RulePolicyEngine implements PolicyEngine {
   private readonly policy: Policy;
   private readonly protectedPaths: readonly string[];
+  private readonly installer: InstallerProfile | null;
 
-  constructor(policy: Policy, protectedPaths: readonly string[] = []) {
+  /**
+   * `installerProcess` says that this engine is deciding for the package
+   * manager's own process. Without it the policy's installer profile is never
+   * consulted: in a lifecycle script's process nothing is the installer,
+   * whatever its stack says.
+   */
+  constructor(
+    policy: Policy,
+    protectedPaths: readonly string[] = [],
+    installerProcess = false,
+  ) {
     this.policy = policy;
     this.protectedPaths = protectedPaths;
+    this.installer =
+      installerProcess && policy.installer !== undefined
+        ? normaliseProfile(policy.installer)
+        : null;
   }
 
   evaluate(req: CapabilityRequest): Verdict {
@@ -61,6 +77,20 @@ export class RulePolicyEngine implements PolicyEngine {
     }
 
     if (req.origin === 'application') {
+      return { allowed: true, sensitive };
+    }
+
+    // The package manager, in its own process, with nobody else on the stack,
+    // doing what an install consists of. Asked before the per-package rules,
+    // because npm's own libraries are not packages of this project's and the
+    // default bucket was never written with them in mind — it stopped npm at
+    // its first read of `.npmrc`. Everyone on that stack is the installer, so
+    // there is nobody to have borrowed the grant.
+    if (
+      this.installer !== null &&
+      req.installer === true &&
+      installerMay(req, this.installer)
+    ) {
       return { allowed: true, sensitive };
     }
 
