@@ -25,6 +25,7 @@ import { EnvInterceptor } from './env.interceptor.js';
 import { OsInterceptor } from './os.interceptor.js';
 import { SchedulerInterceptor } from './scheduler.interceptor.js';
 import { BunInterceptor } from './bun.interceptor.js';
+import { EgressInterceptor } from './egress.interceptor.js';
 import type { FsInterceptorOptions } from './fs.interceptor.js';
 import type { ChildProcessInterceptorOptions } from './child-process.interceptor.js';
 import type { WorkerInterceptorOptions } from './worker.interceptor.js';
@@ -69,6 +70,7 @@ export { EnvInterceptor } from './env.interceptor.js';
 export { OsInterceptor } from './os.interceptor.js';
 export { SchedulerInterceptor } from './scheduler.interceptor.js';
 export { BunInterceptor } from './bun.interceptor.js';
+export { EgressInterceptor } from './egress.interceptor.js';
 
 /**
  * The default interceptor set, in install order. Adding a capability means
@@ -88,6 +90,8 @@ export function createInterceptors(
     new NetInterceptor(),
     new SocketInterceptor(),
     new DnsInterceptor(),
+    // Before the env interceptor: it seeds itself from the real environment.
+    new EgressInterceptor(),
     new ListenInterceptor(),
     new ChildProcessInterceptor(options),
     new WorkerInterceptor(options),

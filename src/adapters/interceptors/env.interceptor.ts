@@ -9,6 +9,7 @@ import {
   type RecordFn,
   noteSurface,
 } from './support.js';
+import { noteEnvSecret } from './taint.js';
 
 /**
  * Environment variables whose *writes* are recorded.
@@ -217,6 +218,9 @@ export class EnvInterceptor implements CapabilityInterceptor {
       set(_target, prop, value): boolean {
         if (typeof prop === 'string') {
           guardWrite(prop, `${prop}=${show(value)}`);
+          // A secret that arrives after startup — `dotenv` loading `.env` into
+          // the environment — is as much one as those that were there first.
+          noteEnvSecret(prop, value);
         }
         // Write straight to the real environment, deliberately *not* passing a
         // receiver.

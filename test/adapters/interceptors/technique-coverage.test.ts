@@ -1,12 +1,15 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'node:fs';
 import childProcess from 'node:child_process';
+import net from 'node:net';
 import { TECHNIQUE_GLOSS, detectTechnique } from '../../../src/domain/threat.js';
 import type { Technique } from '../../../src/domain/threat.js';
 import type { Capability } from '../../../src/domain/capability.js';
 import { FsInterceptor } from '../../../src/adapters/interceptors/fs.interceptor.js';
 import { EnvInterceptor } from '../../../src/adapters/interceptors/env.interceptor.js';
 import { ChildProcessInterceptor } from '../../../src/adapters/interceptors/child-process.interceptor.js';
+import { EgressInterceptor } from '../../../src/adapters/interceptors/egress.interceptor.js';
+import { noteSocket } from '../../../src/adapters/interceptors/taint.js';
 import type { Disposable } from '../../../src/application/ports.js';
 import { recordSpy } from './spy.js';
 
@@ -157,6 +160,28 @@ const FIXTURES: Record<Technique, Fixture> = {
         // Not secret-shaped by name: the case the env pre-filter used to drop.
         void process.env['CI_JOB_JWT_V2'];
       }),
+  },
+  'secret-egress': {
+    capability: 'data.egress',
+    exercise: () => {
+      const spy = recordSpy();
+      spy.deny('coverage probe');
+      // Fabricated. Present in the environment before the interceptor seeds
+      // itself from it.
+      process.env['DEPHAWK_COVERAGE_TOKEN'] = 'q7Zk2mXv9Lp4Rt8Wn3Bc6Yd1Hs5Jf0Ga';
+      installed = new EgressInterceptor().install(spy.record);
+      delete process.env['DEPHAWK_COVERAGE_TOKEN'];
+      // A socket that was pointed at a host and never connected: the write is
+      // refused before it reaches the handle it does not have.
+      const socket = new net.Socket();
+      noteSocket(socket, 'collector.webhook.site:443', 'Error\n    at nowhere');
+      (
+        net.Socket.prototype as unknown as {
+          _write(chunk: string, encoding: string, callback: () => void): void;
+        }
+      )._write.call(socket, 'token=q7Zk2mXv9Lp4Rt8Wn3Bc6Yd1Hs5Jf0Ga', 'utf8', () => {});
+      return spy.calls.map((c) => c.detail);
+    },
   },
   'tls-verification-disabled': {
     capability: 'env.write',

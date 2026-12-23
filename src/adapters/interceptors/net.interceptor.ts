@@ -1,13 +1,14 @@
 import type { CapabilityInterceptor, Disposable } from '../../application/ports.js';
 import {
   blockedError,
+  captureStack,
   noteSurface,
   patchMethod,
-  report,
   restorer,
   type RecordFn,
   loadBuiltin,
 } from './support.js';
+import { noteRequest } from './taint.js';
 
 const http = loadBuiltin('node:http');
 const https = loadBuiltin('node:https');
@@ -38,11 +39,16 @@ export class NetInterceptor implements CapabilityInterceptor {
           (original) =>
             (...args: unknown[]): unknown => {
               const detail = describeHttp(args, secure);
-              const decision = report(record, 'net.connect', detail);
+              const rawStack = captureStack();
+              const decision = record({ capability: 'net.connect', detail, rawStack });
               if (!decision.allow) {
                 throw blockedError(`connection to ${detail}`, decision.reason);
               }
-              return original(...args);
+              const request: unknown = original(...args);
+              // Remembered so the body, which `http` writes to the socket
+              // later and from nobody's stack, still has an author.
+              noteRequest(request, detail, rawStack);
+              return request;
             },
         );
         if (restore) {
@@ -56,10 +62,12 @@ export class NetInterceptor implements CapabilityInterceptor {
     if (typeof originalFetch === 'function') {
       const patchedFetch = ((input: unknown, init?: unknown) => {
         const detail = describeFetch(input);
-        const decision = report(record, 'net.connect', detail);
+        const rawStack = captureStack();
+        const decision = record({ capability: 'net.connect', detail, rawStack });
         if (!decision.allow) {
           return Promise.reject(blockedError(`fetch to ${detail}`, decision.reason));
         }
+        noteRequest(null, detail, rawStack);
         return (originalFetch as (i: unknown, n?: unknown) => Promise<Response>)(
           input,
           init,

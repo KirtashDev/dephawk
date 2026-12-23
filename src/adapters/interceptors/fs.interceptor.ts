@@ -17,6 +17,7 @@ import {
   restorer,
   type RecordFn,
 } from './support.js';
+import { noteSecretFile } from './taint.js';
 
 const fs = loadBuiltin('node:fs') as Record<string, unknown> & {
   realpathSync?: ((p: string) => string) & { native?: (p: string) => string };
@@ -427,6 +428,12 @@ export class FsInterceptor implements CapabilityInterceptor {
     const decision = report(record, capability, target);
     if (!decision.allow) {
       throw blockedError(`${capability} of ${target}`, decision.reason);
+    }
+    if (capability === 'fs.read' && isSensitivePath(target)) {
+      // The caller is about to hold whatever is in this file. Learn to
+      // recognise it, so that if it later leaves the process that is known
+      // rather than guessed.
+      noteSecretFile(target);
     }
   }
 

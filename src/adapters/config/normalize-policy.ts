@@ -4,6 +4,7 @@ const { homedir } = loadBuiltin('node:os') as { homedir: () => string };
 import {
   PERMISSIVE_POLICY,
   type EnvPolicy,
+  type FlowPolicy,
   type FsPolicy,
   type Mode,
   type NetPolicy,
@@ -95,6 +96,7 @@ function normalizePackagePolicy(input: unknown, home: string): PackagePolicy {
     eval?: boolean;
     memory?: boolean;
     env?: EnvPolicy;
+    flows?: FlowPolicy;
   };
 
   const net = normalizeNet(input['net']);
@@ -120,6 +122,10 @@ function normalizePackagePolicy(input: unknown, home: string): PackagePolicy {
   const env = normalizeEnv(input['env']);
   if (env !== undefined) {
     policy.env = env;
+  }
+  const flows = normalizeFlows(input['flows'], home);
+  if (flows !== undefined) {
+    policy.flows = flows;
   }
   return policy;
 }
@@ -166,6 +172,30 @@ function normalizeEnv(input: unknown): EnvPolicy | undefined {
     return input;
   }
   return asStringArray(input);
+}
+
+/**
+ * `flows`: source → destinations. A `file:~/…` source is expanded like an
+ * `fs.read` pattern, so the entry `dephawk init` drafts works on every machine.
+ * A value that is not a list of strings is dropped along with its key, which
+ * leaves that source to the derived rule — never to "anywhere".
+ */
+function normalizeFlows(input: unknown, home: string): FlowPolicy | undefined {
+  if (!isRecord(input)) {
+    return undefined;
+  }
+  const flows = Object.create(null) as Record<string, readonly string[]>;
+  for (const [source, value] of Object.entries(input)) {
+    const destinations = asStringArray(value);
+    if (source === '__proto__' || destinations === undefined) {
+      continue;
+    }
+    const key = source.startsWith('file:')
+      ? `file:${expandHome(source.slice(5), home)}`
+      : source;
+    flows[key] = destinations;
+  }
+  return flows;
 }
 
 function normalizeMode(input: unknown): Mode | undefined {

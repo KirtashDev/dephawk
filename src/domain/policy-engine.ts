@@ -8,6 +8,13 @@ import { isDephawkConfigPath, protectedPathAffectedBy } from './protected-path.j
 import { isCrossPackageWrite, packageOwningPath } from './package-dir.js';
 import { extractHost, hostMatchesAny } from './host.js';
 import { pathMatchesAny } from './path-glob.js';
+import {
+  destinationMatchesAny,
+  isLocalDestination,
+  parseFlow,
+  parseSource,
+  sourceMatches,
+} from './flow.js';
 
 /**
  * The core evaluation contract. Given a request, decide whether policy permits
@@ -150,6 +157,10 @@ function detectSensitive(req: CapabilityRequest): boolean {
     case 'net.listen':
       // Opening an inbound listener is a backdoor primitive — high signal.
       return true;
+    case 'data.egress':
+      // The secret's own bytes were in the outbound data — sensitive whoever
+      // sent it and wherever it went.
+      return true;
     case 'net.connect':
     case 'net.resolve':
     case 'os.info':
@@ -278,5 +289,63 @@ function evaluateCapability(
       // Informational; recorded but never blocked.
       return allow(sensitive);
     }
+
+    case 'data.egress': {
+      return evaluateFlow(req.detail, pkg);
+    }
   }
+}
+
+/**
+ * Whether a secret may go where it was seen going.
+ *
+ * An explicit `flows` entry is the whole answer for the sources it covers.
+ * Without one the answer is derived: the package must be allowed to reach the
+ * destination *and* to hold the secret. Either alone is not enough — a package
+ * allowed to talk to its telemetry host is not thereby allowed to send your
+ * registry token there, which is the case no host allowlist can express and
+ * the reason this capability exists.
+ */
+function evaluateFlow(detail: string, pkg: PackagePolicy): Verdict {
+  const flow = parseFlow(detail);
+  if (flow === null) {
+    return deny(true, 'a secret left the process (destination unknown)');
+  }
+  const { source, destination } = flow;
+
+  for (const [pattern, destinations] of Object.entries(pkg.flows ?? {})) {
+    if (sourceMatches(source, pattern)) {
+      return destinationMatchesAny(destination, destinations)
+        ? allow(true)
+        : deny(true, `${source} may not be sent to ${destination}`);
+    }
+  }
+
+  if (isLocalDestination(destination)) {
+    return allow(true);
+  }
+  const host = extractHost(destination);
+  if (!hostMatchesAny(host, pkg.net?.connect ?? [])) {
+    return deny(true, `${source} was sent to ${host}, which is not in the allowlist`);
+  }
+  if (!mayHold(pkg, source)) {
+    return deny(
+      true,
+      `${source} was sent to ${host} by a package that is not allowed to read it`,
+    );
+  }
+  return allow(true);
+}
+
+/** Whether the package's read grants cover a flow's source. */
+function mayHold(pkg: PackagePolicy, source: string): boolean {
+  const parsed = parseSource(source);
+  if (parsed === null) {
+    return false;
+  }
+  if (parsed.kind === 'env') {
+    const env = pkg.env ?? false;
+    return env === true || (Array.isArray(env) && env.includes(parsed.name));
+  }
+  return pathMatchesAny(parsed.name, pkg.fs?.read ?? []);
 }

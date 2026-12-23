@@ -525,3 +525,155 @@ describe('RulePolicyEngine — the 0.13 techniques make a request sensitive', ()
     expect(v.allowed).toBe(false);
   });
 });
+
+describe('RulePolicyEngine — data.egress', () => {
+  const flowPolicy: Policy = {
+    mode: 'enforce',
+    default: { net: { connect: [] }, spawn: false, env: false },
+    packages: {
+      // May read the token and reach two hosts — and nothing says which host
+      // the token may go to.
+      publisher: {
+        env: ['NPM_TOKEN'],
+        net: { connect: ['registry.npmjs.org', 'telemetry.example'] },
+      },
+      // The same grants, plus the one thing they cannot express.
+      careful: {
+        env: ['NPM_TOKEN'],
+        net: { connect: ['registry.npmjs.org', 'telemetry.example'] },
+        flows: { 'env:NPM_TOKEN': ['registry.npmjs.org'] },
+      },
+      uploader: { net: { connect: ['uploads.example'] } },
+      vault: {
+        fs: { read: ['/home/ci/.aws'] },
+        net: { connect: ['sts.amazonaws.com'] },
+        flows: { 'file:/home/ci/.aws/*': [], '*': ['stdout'] },
+      },
+      reader: {
+        fs: { read: ['/home/ci/.npmrc'] },
+        net: { connect: ['registry.npmjs.org'] },
+      },
+    },
+  };
+  const flows = new RulePolicyEngine(flowPolicy);
+  const egress = (pkg: string | null, detail: string, origin = 'dependency' as const) =>
+    flows.evaluate(req({ capability: 'data.egress', package: pkg, origin, detail }));
+
+  it('is always sensitive', () => {
+    expect(egress('publisher', 'env:NPM_TOKEN → registry.npmjs.org:443').sensitive).toBe(
+      true,
+    );
+    expect(egress('nobody', 'env:NPM_TOKEN → evil.example:443').sensitive).toBe(true);
+  });
+
+  it('allows the user’s own code to send its own secrets', () => {
+    const verdict = flows.evaluate(
+      req({
+        capability: 'data.egress',
+        package: null,
+        origin: 'application',
+        detail: 'env:NPM_TOKEN → anywhere.example:443',
+      }),
+    );
+
+    expect(verdict).toEqual({ allowed: true, sensitive: true });
+  });
+
+  it('denies a secret sent to a host outside the allowlist', () => {
+    const verdict = egress('publisher', 'env:NPM_TOKEN → evil.example:443');
+
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.reason).toBe(
+      'env:NPM_TOKEN was sent to evil.example, which is not in the allowlist',
+    );
+  });
+
+  it('allows it to an allowlisted host when the package may read the secret', () => {
+    expect(egress('publisher', 'env:NPM_TOKEN → registry.npmjs.org:443').allowed).toBe(
+      true,
+    );
+  });
+
+  it('denies it when the host is allowed but the package was never given the secret', () => {
+    const verdict = egress('uploader', 'env:NPM_TOKEN → uploads.example:443');
+
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.reason).toBe(
+      'env:NPM_TOKEN was sent to uploads.example by a package that is not allowed to read it',
+    );
+  });
+
+  it('derives the same for a file: the read grant must cover it', () => {
+    expect(
+      egress('reader', 'file:/home/ci/.npmrc → registry.npmjs.org:443').allowed,
+    ).toBe(true);
+    expect(
+      egress('reader', 'file:/home/ci/.ssh/id_rsa → registry.npmjs.org:443').allowed,
+    ).toBe(false);
+  });
+
+  it('without `flows`, a readable secret may go to every allowed host', () => {
+    // The gap `flows` closes.
+    expect(egress('publisher', 'env:NPM_TOKEN → telemetry.example:443').allowed).toBe(
+      true,
+    );
+  });
+
+  it('with `flows`, it may go only where the entry says', () => {
+    expect(egress('careful', 'env:NPM_TOKEN → registry.npmjs.org:443').allowed).toBe(
+      true,
+    );
+
+    const verdict = egress('careful', 'env:NPM_TOKEN → telemetry.example:443');
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.reason).toBe('env:NPM_TOKEN may not be sent to telemetry.example:443');
+  });
+
+  it('an empty list means nowhere', () => {
+    expect(
+      egress('vault', 'file:/home/ci/.aws/credentials → sts.amazonaws.com:443').allowed,
+    ).toBe(false);
+  });
+
+  it('the first key that covers the source decides', () => {
+    // `*` would allow stdout, but the `file:` key comes first and covers it.
+    expect(egress('vault', 'file:/home/ci/.aws/credentials → stdout').allowed).toBe(
+      false,
+    );
+    expect(egress('vault', 'env:ANYTHING → stdout').allowed).toBe(true);
+    expect(egress('vault', 'env:ANYTHING → sts.amazonaws.com:443').allowed).toBe(false);
+  });
+
+  it('lets local destinations through when no entry covers the source', () => {
+    for (const destination of ['stdout', 'stderr', 'pipe']) {
+      const verdict = egress('publisher', `env:NPM_TOKEN → ${destination}`);
+      expect(verdict, destination).toEqual({ allowed: true, sensitive: true });
+    }
+  });
+
+  it('judges a secret in a DNS query by the queried host', () => {
+    expect(egress('publisher', 'env:NPM_TOKEN → dns://abc.evil.example').allowed).toBe(
+      false,
+    );
+    expect(egress('publisher', 'env:NPM_TOKEN → dns://registry.npmjs.org').allowed).toBe(
+      true,
+    );
+  });
+
+  it('holds an unattributed flow to the default bucket', () => {
+    const verdict = flows.evaluate(
+      req({
+        capability: 'data.egress',
+        package: null,
+        origin: 'unknown',
+        detail: 'env:NPM_TOKEN → registry.npmjs.org:443',
+      }),
+    );
+
+    expect(verdict.allowed).toBe(false);
+  });
+
+  it('denies a detail it cannot read as a flow', () => {
+    expect(egress('publisher', 'something else entirely').allowed).toBe(false);
+  });
+});

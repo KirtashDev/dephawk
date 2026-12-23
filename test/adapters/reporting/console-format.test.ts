@@ -118,3 +118,57 @@ describe('formatConsoleReport — the advice has to make sense', () => {
     expect(out).toContain('(unattributed)');
   });
 });
+
+describe('formatConsoleReport — flows', () => {
+  const flow = (detail: string) =>
+    ev({
+      capability: 'data.egress',
+      package: 'leaky',
+      detail,
+      sensitive: true,
+      allowed: false,
+      reason: 'not in the allowlist',
+    });
+
+  it('shows a flow as secret → destination, without calling it an attack', () => {
+    const out = formatConsoleReport([flow('env:NPM_TOKEN → evil.example:443')]);
+
+    expect(out).toContain('🚨');
+    expect(out).toContain('egress  env:NPM_TOKEN → evil.example:443');
+    expect(out).not.toContain('known attack technique');
+  });
+
+  it('names the technique when the destination is one no client sends a secret to', () => {
+    const out = formatConsoleReport([
+      flow('env:NPM_TOKEN → dns://6e706d5f.t.evil.example'),
+    ]);
+
+    expect(out).toContain('known attack technique');
+    expect(out).toContain('where no legitimate client sends one');
+  });
+
+  it('never cuts the destination off a flow whose source is a long path', () => {
+    const source = `file:/private/var/folders/zz/${'x'.repeat(60)}/home/.npmrc`;
+
+    const out = formatConsoleReport([flow(`${source} → evil.example:443`)]);
+
+    expect(out).toContain('/home/.npmrc → evil.example:443');
+    expect(out).toContain('file:…');
+    expect(out).not.toContain(source);
+  });
+
+  it('does not call it an attack when it only reached the process’s own output', () => {
+    const out = formatConsoleReport([
+      ev({
+        capability: 'data.egress',
+        package: 'chatty-logger',
+        detail: 'env:NPM_TOKEN → stdout',
+        sensitive: true,
+        allowed: true,
+      }),
+    ]);
+
+    expect(out).toContain('egress  env:NPM_TOKEN → stdout');
+    expect(out).not.toContain('known attack technique');
+  });
+});

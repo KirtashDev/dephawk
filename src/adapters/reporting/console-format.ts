@@ -1,5 +1,6 @@
 import { CAPABILITY_META } from '../../domain/capability.js';
 import type { DhEvent } from '../../domain/event.js';
+import { parseFlow } from '../../domain/flow.js';
 import type { Mode } from '../../domain/policy.js';
 import {
   detectDnsTunnels,
@@ -138,7 +139,10 @@ function formatRow(
 ): string {
   const name = displayPackage(row).padEnd(width);
   const label = CAPABILITY_META[row.capability].label.padEnd(7);
-  const detail = truncate(row.detail, MAX_DETAIL);
+  const detail =
+    row.capability === 'data.egress'
+      ? shortenFlow(row.detail, MAX_DETAIL)
+      : truncate(row.detail, MAX_DETAIL);
   const suffix = row.count > 1 ? style('dim', ` (x${row.count})`) : '';
   const blocked = row.blocked ? ` ${style('red', '[blocked]')}` : '';
   return `  ${ICON[row.severity]}  ${style(COLOR[row.severity], name)}  →  ${style('cyan', label)} ${detail}${suffix}${blocked}`;
@@ -146,4 +150,26 @@ function formatRow(
 
 function truncate(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+/**
+ * A flow too wide for the column loses the front of its source, never its
+ * destination: `file:…/home/ci/.npmrc → evil.example:443`. Cut from the end
+ * like everything else, a long path would hide the one thing the row is for.
+ */
+function shortenFlow(detail: string, max: number): string {
+  if (detail.length <= max) {
+    return detail;
+  }
+  const flow = parseFlow(detail);
+  if (flow === null) {
+    return truncate(detail, max);
+  }
+  const tail = ` → ${flow.destination}`;
+  const kind = flow.source.slice(0, flow.source.indexOf(':') + 1);
+  const room = max - tail.length - kind.length - 1;
+  if (room < 8) {
+    return truncate(detail, max);
+  }
+  return `${kind}…${flow.source.slice(flow.source.length - room)}${tail}`;
 }
