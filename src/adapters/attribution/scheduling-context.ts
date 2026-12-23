@@ -26,3 +26,34 @@ export function runScheduled<T>(stack: string, fn: () => T): T {
 export function schedulingStack(): string | undefined {
   return storage.getStore();
 }
+
+/**
+ * Stacks that explain the current call when its own stack does not, most
+ * specific first.
+ *
+ * A write to a socket is often made by nobody: `http` flushes a request body
+ * from a connect callback, and by then the package that asked for the request
+ * is off the stack. What is known instead is who built the request, who opened
+ * the socket and who last dialled that host — each a stack captured at the
+ * time. Synchronous on purpose: these explain one call, and must not follow the
+ * work that call goes on to start.
+ */
+let causes: readonly string[] | undefined;
+
+/** Run `fn` with `stacks` on offer as explanations for what it records. */
+export function runWithCauses<T>(stacks: readonly string[], fn: () => T): T {
+  const previous = causes;
+  causes = stacks;
+  try {
+    return fn();
+  } finally {
+    causes = previous;
+  }
+}
+
+const NO_CAUSES: readonly string[] = Object.freeze([]);
+
+/** The explanations on offer for the current call, most specific first. */
+export function causeStacks(): readonly string[] {
+  return causes ?? NO_CAUSES;
+}

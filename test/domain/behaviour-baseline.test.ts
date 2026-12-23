@@ -194,3 +194,63 @@ describe('parseBaseline', () => {
     expect(parsed.behaviours).toHaveLength(1);
   });
 });
+
+describe('flows as behaviours', () => {
+  const flow = (detail: string) => ev({ capability: 'data.egress', detail });
+
+  it('records a flow as secret → host, without the port', () => {
+    const baseline = recordBaseline(
+      [flow('env:NPM_TOKEN → registry.npmjs.org:443')],
+      options,
+    );
+
+    expect(baseline.behaviours[0]?.detail).toBe('env:NPM_TOKEN → registry.npmjs.org');
+  });
+
+  it('does not call the same flow new because it used another connection', () => {
+    const baseline = recordBaseline([flow('env:NPM_TOKEN → 127.0.0.1:51000')], options);
+
+    const diff = diffBaseline(
+      baseline,
+      [flow('env:NPM_TOKEN → 127.0.0.1:62000')],
+      options,
+    );
+
+    expect(diff.added).toEqual([]);
+    expect(diff.removed).toEqual([]);
+  });
+
+  it('calls a new destination for a known secret new', () => {
+    const baseline = recordBaseline(
+      [flow('env:NPM_TOKEN → registry.npmjs.org:443')],
+      options,
+    );
+
+    const diff = diffBaseline(
+      baseline,
+      [flow('env:NPM_TOKEN → evil.example:443')],
+      options,
+    );
+
+    expect(diff.added.map((behaviour) => behaviour.detail)).toEqual([
+      'env:NPM_TOKEN → evil.example',
+    ]);
+  });
+
+  it('makes a file source portable like any other path', () => {
+    const baseline = recordBaseline(
+      [
+        flow('file:/home/alice/.npmrc → registry.npmjs.org:443'),
+        flow('file:/home/alice/proj/.env → stdout'),
+        flow('env:X → dns://abc.evil.example'),
+      ],
+      options,
+    );
+
+    expect(baseline.behaviours.map((behaviour) => behaviour.detail).sort()).toEqual([
+      'env:X → abc.evil.example',
+      'file:./.env → stdout',
+      'file:~/.npmrc → registry.npmjs.org',
+    ]);
+  });
+});

@@ -1,6 +1,6 @@
 import type { Attribution, Attributor } from '../../application/ports.js';
 import { StackAttributor } from './stack-attributor.js';
-import { schedulingStack } from './scheduling-context.js';
+import { causeStacks, schedulingStack } from './scheduling-context.js';
 
 /** Separates the live stack from the scheduling stack in a joined trace. */
 export const SCHEDULED_FROM = '--- scheduled from ---';
@@ -16,11 +16,27 @@ export const SCHEDULED_FROM = '--- scheduled from ---';
  * captures the stack at the scheduling site instead, and this decorator uses it
  * whenever the inner attributor comes back `unknown`.
  *
- * Only `unknown` is overridden: a live stack that names a dependency or the
- * application already identifies the immediate caller, which is the more
- * specific answer. The reported frames keep both halves, separated by
- * {@link SCHEDULED_FROM}, so the report shows where the call was armed as well
- * as where it went off.
+ * A live stack that names a dependency is never overridden: it identifies the
+ * immediate caller, which is the most specific answer there is. The reported
+ * frames keep both halves, separated by {@link SCHEDULED_FROM}, so the report
+ * shows where the call was armed as well as where it went off.
+ *
+ * Some calls have a second kind of history: a write to a socket happens long
+ * after whoever opened the connection or made the request has returned. An
+ * interceptor that knows those earlier stacks offers them with
+ * {@link import('./scheduling-context.js').runWithCauses}, most specific first.
+ * They are consulted after the scheduling stack when the live one names nobody,
+ * and — the one case where a live answer gives way — when the live stack shows
+ * only the application and the first cause that names anyone names a
+ * dependency. Resuming after an `await` inside a dependency can leave nothing
+ * but the application's own async frames on the stack (it does on Deno); the
+ * dependency that opened the connection is the truer answer.
+ *
+ * A cause can also *grant* application trust: data written from an
+ * unattributable callback to a socket the application opened is the
+ * application's. A dependency that gets hold of such a socket and writes to it
+ * with its own frames on the stack is still caught by the live stack; one that
+ * arranges to have no frames at all is not. ADR 0009 records that as accepted.
  */
 export class DeferredAttributor implements Attributor {
   private readonly inner: Attributor;
@@ -31,24 +47,38 @@ export class DeferredAttributor implements Attributor {
 
   attribute(rawStack: string): Attribution {
     const direct = this.inner.attribute(rawStack);
-    if (direct.origin !== 'unknown') {
+    if (direct.origin === 'dependency') {
       return direct;
     }
 
+    // The scheduling site first, then whatever else is on offer as an
+    // explanation for this call (see `runWithCauses`). The first that names
+    // anybody is the answer; one that names nobody is not an answer.
     const scheduled = schedulingStack();
-    if (scheduled === undefined) {
-      return direct;
+    const candidates =
+      direct.origin === 'unknown' && scheduled !== undefined
+        ? [scheduled, ...causeStacks()]
+        : causeStacks();
+    for (const candidate of candidates) {
+      const deferred = this.inner.attribute(candidate);
+      if (deferred.origin === 'unknown') {
+        continue;
+      }
+      // A live stack that shows only the application is weak evidence for a
+      // call that was deferred: an `await` in the user's code is enough to put
+      // it there, long after the dependency that built the request has
+      // returned. So where an explanation names a dependency, that wins — the
+      // same rule the stack itself is read by. It never works the other way:
+      // an explanation cannot turn a call into the application's.
+      if (direct.origin === 'application' && deferred.origin !== 'dependency') {
+        break;
+      }
+      return {
+        package: deferred.package,
+        origin: deferred.origin,
+        frames: [...direct.frames, SCHEDULED_FROM, ...deferred.frames],
+      };
     }
-
-    const deferred = this.inner.attribute(scheduled);
-    if (deferred.origin === 'unknown') {
-      return direct; // the scheduling site names nobody either
-    }
-
-    return {
-      package: deferred.package,
-      origin: deferred.origin,
-      frames: [...direct.frames, SCHEDULED_FROM, ...deferred.frames],
-    };
+    return direct;
   }
 }

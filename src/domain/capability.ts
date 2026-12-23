@@ -18,6 +18,7 @@ export const CAPABILITIES = [
   'env.read',
   'env.write',
   'os.info',
+  'data.egress',
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -97,6 +98,12 @@ export const CAPABILITY_META: Readonly<Record<Capability, CapabilityMeta>> = {
     label: 'os',
     description: 'Read host/OS information (user, network interfaces).',
     detailCanBeSensitive: false,
+  },
+  'data.egress': {
+    label: 'egress',
+    description:
+      'A secret the process holds was found in data it wrote out — to a socket, a DNS query, or its own output.',
+    detailCanBeSensitive: true,
   },
 };
 

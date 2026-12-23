@@ -170,3 +170,62 @@ describe('draftPolicy', () => {
     expect(draft.policy.packages['pkg']?.fs?.read).toEqual(['/etc/passwd']);
   });
 });
+
+describe('draftPolicy — flows', () => {
+  const flow = (detail: string, pkg = 'pkg'): DhEvent =>
+    denied({ capability: 'data.egress', package: pkg, detail });
+
+  it('drafts where each secret was seen going, by host', () => {
+    const draft = draftPolicy(
+      [
+        flow('env:NPM_TOKEN → registry.npmjs.org:443'),
+        flow('env:NPM_TOKEN → registry.npmjs.org:443'),
+        flow('env:NPM_TOKEN → mirror.example:8443'),
+        flow('file:/home/alice/.npmrc → registry.npmjs.org:443'),
+      ],
+      options,
+    );
+
+    expect(draft.policy.packages['pkg']?.flows).toEqual({
+      'env:NPM_TOKEN': ['mirror.example', 'registry.npmjs.org'],
+      'file:~/.npmrc': ['registry.npmjs.org'],
+    });
+  });
+
+  it('keeps a local destination by name and a DNS one by host', () => {
+    const draft = draftPolicy(
+      [flow('env:NPM_TOKEN → stdout'), flow('env:NPM_TOKEN → dns://x.example')],
+      options,
+    );
+
+    expect(draft.policy.packages['pkg']?.flows).toEqual({
+      'env:NPM_TOKEN': ['stdout', 'x.example'],
+    });
+  });
+
+  it('marks every drafted flow for review, and says what was sent where', () => {
+    const draft = draftPolicy([flow('env:NPM_TOKEN → registry.npmjs.org:443')], options);
+
+    expect(draft.notes[0]?.needsReview).toEqual(['data.egress']);
+    expect(draft.notes[0]?.observations).toEqual([
+      'sent env:NPM_TOKEN to registry.npmjs.org',
+    ]);
+  });
+
+  it('does not draft an unattributed flow into any rule', () => {
+    const draft = draftPolicy(
+      [
+        denied({
+          capability: 'data.egress',
+          package: null,
+          origin: 'unknown',
+          detail: 'env:NPM_TOKEN → evil.example:443',
+        }),
+      ],
+      options,
+    );
+
+    expect(draft.policy.packages).toEqual({});
+    expect(draft.unattributed).toEqual(['data.egress env:NPM_TOKEN → evil.example:443']);
+  });
+});

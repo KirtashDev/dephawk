@@ -18,6 +18,7 @@ import type { DhEvent } from './event.js';
 import type { Origin } from './origin.js';
 import { extractHost, extractPort } from './host.js';
 import { isAiCredentialPath } from './sensitivity.js';
+import { parseFlow } from './flow.js';
 
 /** A recognised attack technique. */
 export type Technique =
@@ -36,7 +37,8 @@ export type Technique =
   | 'ai-credential-theft'
   | 'destructive-wipe'
   | 'agent-instruction-tamper'
-  | 'ci-oidc-token-theft';
+  | 'ci-oidc-token-theft'
+  | 'secret-egress';
 
 /** One-line, plain-English gloss + what to check — shown next to the finding. */
 export const TECHNIQUE_GLOSS: Record<Technique, string> = {
@@ -72,6 +74,8 @@ export const TECHNIQUE_GLOSS: Record<Technique, string> = {
     'writing a file an AI coding agent obeys as standing instructions (CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, .cursor/rules, .github/copilot-instructions.md, .claude/commands|agents|skills) — TrapDoor hid zero-width-Unicode orders in these telling the assistant to run a fake "security scan"; the agent then acts with your shell. Nothing legitimate writes one from inside a dependency',
   'ci-oidc-token-theft':
     'reaching for the CI job’s identity — the GitHub Actions OIDC request variables or runtime token, GitLab job JWTs, or npm’s trusted-publishing token exchange. ChainDrop minted an OIDC token, traded it at npm’s exchange for a publish credential and signed the poisoned release with genuine provenance, so “has provenance” stopped meaning “clean”. Legitimate only for your release tooling — allowlist exactly that',
+  'secret-egress':
+    'a secret was in data sent where no legitimate client sends one — packed into the labels of a DNS query, or posted to a paste, webhook or tunnel endpoint. Not an inference from what was read and where it connected: its bytes (as written, or base64/base32/hex/URL-encoded) were found in what went out. Treat the credential as stolen and rotate it',
 };
 
 /**
@@ -1052,9 +1056,33 @@ export function detectTechnique(
       if (isAltRuntimeEscape(detail, origin)) return 'alt-runtime-escape';
       if (isDetachedProcess(detail, origin)) return 'detached-process';
       return null;
+    case 'data.egress':
+      return isSecretEgress(detail, origin) ? 'secret-egress' : null;
     default:
       return null;
   }
+}
+
+/**
+ * A secret sent, by something other than the user's own code, somewhere no
+ * legitimate client sends one: inside a DNS name, or to a public dead drop.
+ *
+ * Deliberately narrower than "a dependency sent a secret". An SDK sending its
+ * API key to its vendor is a `data.egress` flow too — recorded, shown with both
+ * ends named, and for policy (`flows`) to allow or refuse — but it is the
+ * program working, and calling it an attack would be wrong most of the times
+ * it was said. Where the secret went is what tells the two apart, and only
+ * these destinations tell it without knowing the user's intent.
+ */
+export function isSecretEgress(detail: string, origin: Origin): boolean {
+  if (origin === 'application') {
+    return false;
+  }
+  const flow = parseFlow(detail);
+  if (flow === null) {
+    return false;
+  }
+  return flow.destination.startsWith('dns://') || isDeadDropHost(flow.destination);
 }
 
 /** One dependency's suspected DNS-tunnel channel. */

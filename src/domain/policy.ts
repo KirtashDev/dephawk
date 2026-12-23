@@ -43,6 +43,32 @@ export interface NetPolicy {
   readonly listen?: boolean;
 }
 
+/**
+ * Where secrets may travel, for a package: source → the destinations it may
+ * reach.
+ *
+ * ```js
+ * flows: {
+ *   'env:NPM_TOKEN': ['registry.npmjs.org'],
+ *   'file:~/.aws/*': [],          // may be read, may not be sent anywhere
+ * }
+ * ```
+ *
+ * A source is `env:NAME`, `file:<path pattern>`, `env:*`, `file:*` or `*`. A
+ * destination is a host pattern as in {@link NetPolicy.connect}, or `stdout`,
+ * `stderr` or `pipe`. The first key that covers a source decides.
+ *
+ * It exists because the other two grants cannot say this. `env: ['NPM_TOKEN']`
+ * plus `net.connect: ['registry.npmjs.org', 'telemetry.example']` lets the
+ * token go to both hosts; `flows` is how you say it may only go to one.
+ *
+ * A source no key covers falls back to what the other grants imply: the
+ * destination must be in `net.connect`, and the package must be allowed to
+ * read the secret (`env`, `fs.read`). Local destinations are reported and let
+ * through.
+ */
+export type FlowPolicy = Readonly<Record<string, readonly string[]>>;
+
 /** The effective policy for a single package (or the default bucket). */
 export interface PackagePolicy {
   readonly net?: NetPolicy;
@@ -63,6 +89,8 @@ export interface PackagePolicy {
   readonly memory?: boolean;
   /** Env access policy. Defaults to false (no secret env). */
   readonly env?: EnvPolicy;
+  /** Where the secrets this package holds may be sent. See {@link FlowPolicy}. */
+  readonly flows?: FlowPolicy;
 }
 
 /** The whole resolved policy. */

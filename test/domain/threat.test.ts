@@ -17,6 +17,7 @@ import {
   isManifestTamper,
   isOidcTokenExchange,
   isRegistryPublish,
+  isSecretEgress,
   isServicePersistenceCommand,
   isServicePersistencePath,
   isTlsVerificationDisabled,
@@ -867,5 +868,60 @@ describe('detectTechnique — the 0.15 techniques', () => {
       expect(isDeadDropHost(url), url).toBe(true);
     }
     expect(isDeadDropHost('https://slack.com/api/chat.postMessage')).toBe(false);
+  });
+});
+
+describe('secret-egress', () => {
+  it('names a secret packed into a DNS query', () => {
+    expect(
+      detectTechnique('data.egress', 'file:/home/ci/.npmrc → dns://ab.evil.example'),
+    ).toBe('secret-egress');
+  });
+
+  it('names a secret sent to a public dead drop', () => {
+    for (const host of [
+      'webhook.site:443',
+      'abc123.ngrok-free.app:443',
+      'x.workers.dev',
+    ]) {
+      expect(detectTechnique('data.egress', `env:NPM_TOKEN → ${host}`), host).toBe(
+        'secret-egress',
+      );
+    }
+  });
+
+  it('holds an unattributed sender to the same reading', () => {
+    expect(isSecretEgress('env:NPM_TOKEN → webhook.site:443', 'unknown')).toBe(true);
+  });
+
+  it('does not call a secret sent to an ordinary host an attack', () => {
+    // An SDK sending its key to its vendor looks exactly like this. The flow
+    // is recorded and policy decides; the technique is not claimed.
+    for (const destination of [
+      'o1.ingest.sentry.io:443',
+      '203.0.113.7:8443',
+      'unknown',
+    ]) {
+      expect(
+        detectTechnique('data.egress', `env:SENTRY_DSN → ${destination}`),
+        destination,
+      ).toBeNull();
+    }
+  });
+
+  it('is not what the user’s own code sending its own token is', () => {
+    expect(
+      detectTechnique('data.egress', 'env:NPM_TOKEN → webhook.site:443', 'application'),
+    ).toBeNull();
+  });
+
+  it('is not a secret that only reached the process’s own output or a pipe', () => {
+    for (const destination of ['stdout', 'stderr', 'pipe']) {
+      expect(detectTechnique('data.egress', `env:NPM_TOKEN → ${destination}`)).toBeNull();
+    }
+  });
+
+  it('is not a detail that is not a flow', () => {
+    expect(isSecretEgress('webhook.site:443', 'dependency')).toBe(false);
   });
 });

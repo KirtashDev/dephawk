@@ -33,6 +33,9 @@ of magnitude, and re-run on yours before quoting them.
 | `promise.then`        | 91 ns → 129 ns    | 71 ns → 176 ns    | 73 ns → 450 ns    |
 | `setImmediate`        | 13.6 µs → 14.4 µs | 0.9 µs → 0.6 µs   | 1.1 µs → 1.4 µs   |
 | HTTP loopback request | 176 µs → 251 µs   | 147 µs → 362 µs   | 197 µs → 728 µs   |
+| socket write, 64 B    | 1.2 µs → 1.8 µs   | 3.5 µs → 4.4 µs   | 1.5 µs → 1.6 µs   |
+| socket write, 64 KiB  | 19 µs → 48 µs     | 24 µs → 37 µs     | 24 µs → 38 µs     |
+| …the same as a string | 26 µs → 94 µs     | 18 µs → 53 µs     | 29 µs → 85 µs     |
 | RSS                   | 71 MB → 94 MB     | 53 MB → 85 MB     | 76 MB → 132 MB    |
 
 Bare → standalone. The guard sink adds a synchronous append per recorded event
@@ -62,6 +65,18 @@ attributing, redacting, building the event — is remembered for inputs already
 seen, which took a third off the figure before it. A dependency does not record
 thousands of events in a healthy run: only sensitive paths, secret-shaped
 variables, network, spawn and the like are recorded at all.
+
+**An outbound write costs about half a nanosecond per byte.** Every write to a
+socket is scanned for the secrets the process holds
+([ADR 0009](adr/0009-secret-fingerprints-and-flows.md)). The scan tests one
+4-byte block in nine against a bitmap and reads the rest only where a block is
+known, so unrelated data is mostly skipped: ~30 µs for a 64 KiB buffer, ~70 µs
+for a 64 KiB string, whose code units cost more to reach than bytes. The first
+version hashed every byte and cost 330 µs for the same buffer; the row above is
+what made that visible. A gigabyte upload pays roughly half a second. The
+figure grows with the number of secrets registered — the bitmap fills — and was
+measured with one secret-shaped variable in the environment; a CI job with
+thirty behaves the same, one with thousands of credential files read does not.
 
 **Everything else is in the noise or close to it.** A mundane `process.env`
 read is one proxy trap. `promise.then` pays a `WeakSet` lookup per callback.

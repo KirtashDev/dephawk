@@ -1,6 +1,7 @@
 import { envWriteName, type Capability } from './capability.js';
 import type { DhEvent } from './event.js';
 import { extractHost } from './host.js';
+import { isLocalDestination, parseFlow, parseSource } from './flow.js';
 import type { PackagePolicy, Policy } from './policy.js';
 
 /**
@@ -60,6 +61,9 @@ const NEEDS_REVIEW: readonly Capability[] = [
   // that changes how the process treats TLS, what Node loads, or whether
   // dephawk is watching — granting one deserves the same second look.
   'env.write',
+  // A drafted `flows` entry says "this secret may be sent to that host". It is
+  // drafted so the run passes; whether it *should* is the question to ask.
+  'data.egress',
 ];
 
 interface Grants {
@@ -72,6 +76,8 @@ interface Grants {
   evaluate: boolean;
   memory: boolean;
   listen: boolean;
+  /** Source → the destinations it was seen going to. */
+  flows: Map<string, Set<string>>;
   observations: Set<string>;
   reviewable: Set<Capability>;
 }
@@ -142,6 +148,7 @@ function grantsFor(byPackage: Map<string, Grants>, name: string): Grants {
     evaluate: false,
     memory: false,
     listen: false,
+    flows: new Map(),
     observations: new Set(),
     reviewable: new Set(),
   };
@@ -205,7 +212,29 @@ function record(grants: Grants, event: DhEvent, home: string): void {
     case 'os.info':
       // Never denied, so it never needs a rule.
       break;
+    case 'data.egress': {
+      const flow = parseFlow(event.detail);
+      if (flow === null) {
+        break;
+      }
+      const source = shortenSource(flow.source, home);
+      const destination = isLocalDestination(flow.destination)
+        ? flow.destination
+        : extractHost(flow.destination);
+      const destinations = grants.flows.get(source) ?? new Set<string>();
+      grants.flows.set(source, destinations);
+      destinations.add(destination);
+      grants.reviewable.add('data.egress');
+      grants.observations.add(`sent ${source} to ${destination}`);
+      break;
+    }
   }
+}
+
+/** `file:/home/ci/.npmrc` → `file:~/.npmrc`; an `env:` source is left alone. */
+function shortenSource(source: string, home: string): string {
+  const parsed = parseSource(source);
+  return parsed?.kind === 'file' ? `file:${shorten(parsed.name, home)}` : source;
 }
 
 function toPackagePolicy(grants: Grants): PackagePolicy {
@@ -217,6 +246,7 @@ function toPackagePolicy(grants: Grants): PackagePolicy {
     eval?: boolean;
     memory?: boolean;
     env?: readonly string[];
+    flows?: Record<string, readonly string[]>;
   } = {};
 
   if (grants.hosts.size > 0 || grants.listen) {
@@ -245,6 +275,13 @@ function toPackagePolicy(grants: Grants): PackagePolicy {
   }
   if (grants.envVars.size > 0) {
     policy.env = sorted(grants.envVars);
+  }
+  if (grants.flows.size > 0) {
+    const flows: Record<string, readonly string[]> = {};
+    for (const source of [...grants.flows.keys()].sort()) {
+      flows[source] = sorted(grants.flows.get(source) ?? new Set());
+    }
+    policy.flows = flows;
   }
   return policy;
 }

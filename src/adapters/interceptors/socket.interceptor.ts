@@ -3,13 +3,14 @@ import { extractHost } from '../../domain/host.js';
 import { isInternalTarget } from '../../domain/threat.js';
 import {
   blockedError,
+  captureStack,
   patchMethod,
   prototypeOf,
-  report,
   restorer,
   type RecordFn,
   loadBuiltin,
 } from './support.js';
+import { noteSocket } from './taint.js';
 
 const net = loadBuiltin('node:net');
 const dgram = loadBuiltin('node:dgram');
@@ -74,11 +75,15 @@ export class SocketInterceptor implements CapabilityInterceptor {
       (original) =>
         function (this: unknown, ...args: unknown[]): unknown {
           const detail = describe(args);
-          const decision = report(record, 'net.connect', detail);
+          const rawStack = captureStack();
+          const decision = record({ capability: 'net.connect', detail, rawStack });
           if (!decision.allow) {
             throw blockedError(`socket connection to ${detail}`, decision.reason);
           }
           if (watchResolved) {
+            // Who pointed this socket where: what a later write to it is
+            // attributed to when the writer is no longer on the stack.
+            noteSocket(this, detail, rawStack);
             guardResolver(args, detail, record);
           }
           return (original as (...a: unknown[]) => unknown).apply(this, args);
@@ -137,7 +142,11 @@ function guardResolver(args: unknown[], declaredDetail: string, record: RecordFn
             : [resolved];
           for (const address of addresses) {
             if (typeof address === 'string' && isInternalTarget(address)) {
-              const decision = report(record, 'net.connect', address);
+              const decision = record({
+                capability: 'net.connect',
+                detail: address,
+                rawStack: captureStack(),
+              });
               if (!decision.allow) {
                 callback(
                   blockedError(

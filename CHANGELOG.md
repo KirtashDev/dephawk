@@ -5,9 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-The first step of the next interceptor generation: the contract every later
-layer builds on, and a way to measure what each one costs. Reasoning in
-[`docs/adr/0008`](docs/adr/0008-interceptor-surfaces-and-teardown.md).
+The next interceptor generation, in two steps so far: the contract every later
+layer builds on with a way to measure what each one costs
+([`docs/adr/0008`](docs/adr/0008-interceptor-surfaces-and-teardown.md)), and
+the first thing built on it — dephawk now reads what is being sent, and says
+which secret left and where it went
+([`docs/adr/0009`](docs/adr/0009-secret-fingerprints-and-flows.md)).
 
 ### Security
 
@@ -25,6 +28,33 @@ layer builds on, and a way to measure what each one costs. Reasoning in
 
 ### Added
 
+- **`data.egress` — a secret seen leaving the process.** Until now a package
+  allowed to read `NPM_TOKEN` and allowed to reach two hosts could send the
+  token to either, and the nearest thing to a warning was "read a secret, then
+  used the network". dephawk now fingerprints the secrets a process holds and
+  scans what is written to every socket, TLS stream, pipe and standard stream
+  for them — as they are, or in base64, base32, hex or percent-encoding, and
+  across writes when one is split. A hit is recorded as a flow,
+  `env:NPM_TOKEN → evil.example:443`, attributed to the package that opened the
+  connection or made the request. Works on Node, Bun and Deno for everything
+  carried by `node:net`. No value, and no part of one, is stored or reported:
+  the index holds hashes of 12-byte windows.
+- **`flows` in the policy.** `flows: { 'env:NPM_TOKEN': ['registry.npmjs.org'] }`
+  says where a secret may go; an empty list says nowhere. Without an entry, a
+  flow is allowed to a host the package may connect to when the secret is one
+  it may read. Under `--enforce` a refused write destroys the connection before
+  anything is sent. `dephawk init` drafts the block from an observed run, and
+  `--record`/`--replay` treat a new destination for a known secret as new
+  behaviour.
+- **`secret-egress`**, a named technique for a flow to somewhere no legitimate
+  client sends a secret: packed into the labels of a DNS query (reported as
+  `… → dns://<name>`, the lookup refused under `--enforce`) or posted to a
+  paste, webhook or tunnel endpoint. A flow to an ordinary host is _not_ called
+  an attack — an SDK sending its key to its vendor looks the same — it is
+  reported with both ends named and left to `flows`.
+- **Secrets learned at runtime.** A value assigned to a secret-shaped
+  `process.env` variable, and the token-shaped contents of a credentials file a
+  read of which was allowed (`.npmrc`, `.env`, …), are fingerprinted too.
 - **`dephawk doctor [node|bun|deno] [--json]`.** Installs every interceptor in a
   real runtime and prints what was hooked, what that runtime does not have, and
   what failed — the coverage table, asked of the runtime instead of written by
@@ -40,6 +70,13 @@ layer builds on, and a way to measure what each one costs. Reasoning in
 
 ### Changed
 
+- **An outbound write is scanned, at about half a nanosecond per byte.** See
+  [`docs/benchmarks.md`](docs/benchmarks.md) for what that is on each runtime.
+  Nothing is scanned in a process that holds no secret dephawk knows of.
+- **A write is attributed to who caused it.** When the stack at the moment of a
+  write names nobody — the usual case, since it happens from the event loop —
+  dephawk asks the stack of the request, then of whoever opened the socket,
+  then of whoever last dialled the host.
 - **One interceptor failing to install no longer takes the rest down.** Each is
   installed on its own. In observe mode dephawk says which one failed and keeps
   monitoring with the others; under `--enforce` it refuses to start, naming the
@@ -48,6 +85,18 @@ layer builds on, and a way to measure what each one costs. Reasoning in
   redaction are pure functions of their input and are now remembered for inputs
   already seen: 32 µs to 20 µs per recorded call on Node 24 (41 µs to 29 µs
   streaming to the guard sink). A detail that needed redacting is never kept.
+
+### Not covered
+
+What `data.egress` does not see, so that its silence is not read as an
+all-clear: a secret transformed in any way not listed above (XOR, a custom
+alphabet, compression, encryption, double encoding); pieces shorter than 15
+bytes interleaved with other data or spread over several connections; HTTP/2,
+UDP, and Bun's and Deno's native `fetch`, `WebSocket` and standard output; a
+write made straight on a socket's internal handle; a secret handed to a child
+process or written to a file; anything native code
+sends. The older "read a secret, then reached the network" finding stays for
+those.
 
 ## [0.15.0] — 2026-11-22
 

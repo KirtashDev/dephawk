@@ -54,6 +54,7 @@ const DEP_SOURCE = `
 'use strict';
 const fs = require('node:fs');
 const http = require('node:http');
+const net = require('node:net');
 const path = require('node:path');
 const own = path.join(__dirname, 'package.json');
 
@@ -103,6 +104,24 @@ exports.run = async function run(scale) {
   const { port } = server.address();
   out['http loopback request'] = await timeAsync(n(300), () => request(port));
   await new Promise((done) => server.close(done));
+
+  // Raw writes to a loopback sink: what scanning outbound data for secrets
+  // costs per write and per byte. The environment holds a secret-shaped
+  // variable (BENCH_TOKEN), so the scan is live — as it is in any CI job.
+  const sink = net.createServer((socket) => socket.resume());
+  await new Promise((done) => sink.listen(0, '127.0.0.1', done));
+  const client = await new Promise((done) => {
+    const socket = net.connect(sink.address().port, '127.0.0.1', () => done(socket));
+  });
+  const write = (data) => new Promise((done) => client.write(data, done));
+  const small = Buffer.alloc(64, 0x61);
+  const large = Buffer.alloc(64 * 1024, 0x61);
+  const text = 'lorem ipsum dolor sit amet, '.repeat(2341).slice(0, 64 * 1024);
+  out['socket.write (64 B)'] = await timeAsync(n(20000), () => write(small));
+  out['socket.write (64 KiB bytes)'] = await timeAsync(n(2000), () => write(large));
+  out['socket.write (64 KiB string)'] = await timeAsync(n(2000), () => write(text));
+  client.destroy();
+  await new Promise((done) => sink.close(done));
   return out;
 };
 `;

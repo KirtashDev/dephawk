@@ -114,6 +114,12 @@ function renderInline(policy: PackagePolicy): string {
       `env: ${typeof policy.env === 'boolean' ? String(policy.env) : renderArray(policy.env)}`,
     );
   }
+  if (policy.flows !== undefined) {
+    const flows = Object.entries(policy.flows).map(
+      ([source, destinations]) => `${quote(source)}: ${renderArray(destinations)}`,
+    );
+    parts.push(flows.length === 0 ? 'flows: {}' : `flows: { ${flows.join(', ')} }`);
+  }
 
   return parts.length === 0 ? '{}' : `{ ${parts.join(', ')} }`;
 }

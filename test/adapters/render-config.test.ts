@@ -115,4 +115,37 @@ describe('renderConfig', () => {
       "/tmp/it's here",
     ]);
   });
+
+  it('renders flows so that loading the file gives the same policy back', async () => {
+    const source = renderConfig({
+      policy: {
+        mode: 'observe',
+        default: {},
+        packages: {
+          tool: {
+            env: ['NPM_TOKEN'],
+            flows: {
+              'env:NPM_TOKEN': ['registry.npmjs.org'],
+              "file:~/it's.key": [],
+            },
+          },
+        },
+      },
+      notes: [],
+      unattributed: [],
+    });
+
+    expect(source).toContain("flows: { 'env:NPM_TOKEN': ['registry.npmjs.org']");
+
+    const module = (await import(
+      `data:text/javascript,${encodeURIComponent(source)}`
+    )) as { default: unknown };
+    const flows = normalizePolicy(module.default, { homeDir: '/home/ci' }).packages[
+      'tool'
+    ]?.flows;
+    expect({ ...flows }).toEqual({
+      'env:NPM_TOKEN': ['registry.npmjs.org'],
+      "file:/home/ci/it's.key": [],
+    });
+  });
 });

@@ -59,9 +59,9 @@ code 2.
 > `.invalid` host (RFC 6761) and a `203.0.113.x` documentation address (RFC 5737) that routes nowhere
 > ([see for yourself](examples/demo/node_modules/sneaky-dependency/index.js)).
 
-> 🛡️ **Hardened release by release.** dephawk watches **12 capability classes**
-> across **19 interceptors**, and every version closes another real bypass —
-> **93 reproduced attack techniques blocked, and counting.** Each was
+> 🛡️ **Hardened release by release.** dephawk watches **13 capability classes**
+> across **20 interceptors**, and every version closes another real bypass —
+> **94 reproduced attack techniques blocked, and counting.** Each was
 > demonstrated against a published build _before_ it was fixed; the running list
 > is in the [CHANGELOG](CHANGELOG.md). Recent additions: **alternative-runtime
 > escape** (a dependency spawning downloaded Bun/Deno to get out from under Node),
@@ -354,9 +354,32 @@ this for you.)
 | `process.memory` | `v8.writeHeapSnapshot`/`getHeapSnapshot` and `process.report.getReport` — dumping every in-memory secret and env var at once                                                                                                       |
 | `env.read`       | a dependency reading `NPM_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `MYSQL_PWD`, a `DATABASE_URL` password, … — including `console.log(process.env)` whole-env dumps                                                                        |
 | `os.info`        | `os.userInfo`/`networkInterfaces`/`hostname` host profiling                                                                                                                                                                        |
+| `data.egress`    | **a secret seen in what is being sent** — `env:NPM_TOKEN → evil.example:443` — over any socket, TLS stream, pipe or DNS name, plain or base64/base32/hex/percent-encoded                                                           |
 
 Each event is **attributed to the specific package** that triggered it, so you
 know exactly who's misbehaving.
+
+**It reads what is sent, not only where.** A package that may read `NPM_TOKEN`
+and may reach two hosts can, as far as those two rules go, send the token to
+either. So dephawk fingerprints the secrets a process holds — its secret-shaped
+environment, and the credentials files a dependency was allowed to read — and
+looks for them in every outbound write. A hit is a flow, with both ends named:
+
+```
+  🚨  publish-helper  →  egress  env:NPM_TOKEN → collector.sketchy.example:443
+```
+
+That row is a fact — the token's bytes were in what went out — and it is all
+dephawk claims. Whether the destination is the right one is yours to say, with a
+[`flows`](#policies) entry; an SDK sending its key to its vendor produces the
+same row. Only where no legitimate client sends a secret — packed into a DNS
+query, or posted to a paste, webhook or tunnel endpoint — is it also labelled a
+known attack technique (`secret-egress`).
+
+The index holds hashes of 12-byte windows, never a value, and no report format
+ever carries one. What it does _not_ catch is listed under
+[How it works](#how-it-works-and-what-it-cant-do) — a secret that is XORed,
+compressed or encrypted first leaves unseen.
 
 **What counts as sensitive** — credentials and key material, by location and by
 name: `~/.ssh`, `~/.aws`, `~/.azure`, `~/.gnupg`, `~/.kube`, `~/.docker`,
@@ -459,6 +482,12 @@ export default {
     'image-optimizer': { spawn: true }, // it genuinely shells out
     '@sentry/node': { net: { connect: ['*.sentry.io'] }, env: ['SENTRY_DSN'] },
     bcrypt: { native: true }, // legitimately loads a native addon
+    'publish-helper': {
+      env: ['NPM_TOKEN'],
+      net: { connect: ['registry.npmjs.org', 'api.github.com'] },
+      // the token may go to the registry and nowhere else it can reach
+      flows: { 'env:NPM_TOKEN': ['registry.npmjs.org'] },
+    },
   },
 };
 ```
@@ -486,6 +515,15 @@ export default {
   `NODE_EXTRA_CA_CERTS`, `CI`, `DEPHAWK_*`. Every other `process.env` write is
   ordinary and never reported.
 - `fs` — `{ read: [...], write: [...] }` path prefixes for sensitive paths.
+- `flows` — where a secret may be **sent**. Each key names a secret
+  (`'env:NPM_TOKEN'`, `'file:~/.npmrc'`, `'env:*'`, `'file:*'`, `'*'`) and its
+  value lists the destinations it may reach: host patterns as in `net.connect`,
+  or `'stdout'`, `'stderr'`, `'pipe'`. The first key that matches decides, so
+  `'env:NPM_TOKEN': []` means _nowhere_. With no matching key a flow is allowed
+  to the process's own output, and to a host the package may connect to
+  provided the secret is one it may read — so a package with no `flows` entry
+  is never looser than its `net` and `env` rules, and listing one makes it
+  tighter.
 
 The `default` bucket applies to any package not listed **and** to calls dephawk
 cannot attribute to anyone — so a deny-by-default `default` is what makes
@@ -556,6 +594,18 @@ policy layer_, not an unbreakable sandbox:
   for staged code and debugger backdoors — are covered. Node's own bundled WASM
   (undici's `llhttp`, loaded on first `fetch`) is recognised as runtime plumbing
   and left alone, so covering WASM does not break `fetch`.
+- **Seeing a secret leave has a short reach.** `data.egress` recognises a
+  secret sent as it is, or in base64, base32, hex or percent-encoding. One line
+  of XOR, a custom alphabet, compression, encryption or double encoding defeats
+  it, and so do pieces shorter than 15 bytes interleaved with other data or
+  spread over several connections. It reads what Node writes to a stream: not
+  HTTP/2, not UDP, not Bun's or Deno's native `fetch`, `WebSocket` or standard
+  output, not a write made straight on a socket's internal handle, and not a
+  secret handed to a child process or written to a file. It
+  knows only the secrets it saw arrive — the environment and credentials files —
+  not one typed at a prompt or fetched from a vault. When it reports a flow it
+  is right; when it is silent, the older "read a secret, then reached the
+  network" finding is still there, and is all there is.
 - HTTP resolves and connects internally, so one request may surface both a
   `net.resolve` and a `net.connect`; identical rows collapse in the report.
 - Named imports captured before startup (`import { readFileSync } from 'fs'`)
@@ -634,6 +684,8 @@ npx dephawk doctor bun      # or: deno
 - [x] CI gating: `--fail-on` exit codes and SARIF output for code scanning
 - [x] A published GitHub Action, so adopting it in CI is two lines
 - [x] `--record`/`--replay` of dependency behavior for CI diffs
+- [x] Data-aware egress (`data.egress`, `flows`) — which secret left, and where
+      to, read from the bytes being sent
 - [x] Policy bootstrap (`dephawk init`) — draft a policy from an observed run,
       so enforcing does not start with a wall of hand-written denials
 

@@ -171,3 +171,89 @@ describe('normalizePolicy — prototype pollution cannot flip deny-by-default', 
     ).toBe(false);
   });
 });
+
+describe('normalizePolicy — flows', () => {
+  const home = { homeDir: '/home/ci' };
+
+  it('keeps a source → destinations map, expanding ~ in file sources', () => {
+    const policy = normalizePolicy(
+      {
+        packages: {
+          tool: {
+            flows: {
+              'env:NPM_TOKEN': ['registry.npmjs.org'],
+              'file:~/.aws/*': [],
+              '*': ['stdout'],
+            },
+          },
+        },
+      },
+      home,
+    );
+
+    expect({ ...policy.packages['tool']?.flows }).toEqual({
+      'env:NPM_TOKEN': ['registry.npmjs.org'],
+      'file:/home/ci/.aws/*': [],
+      '*': ['stdout'],
+    });
+  });
+
+  it('drops a malformed entry instead of reading it as "anywhere"', () => {
+    const policy = normalizePolicy(
+      {
+        packages: {
+          tool: { flows: { 'env:A': 'registry.npmjs.org', 'env:B': [1, 'ok.example'] } },
+        },
+      },
+      home,
+    );
+
+    expect({ ...policy.packages['tool']?.flows }).toEqual({ 'env:B': ['ok.example'] });
+  });
+
+  it('ignores a flows value that is not a map', () => {
+    expect(
+      normalizePolicy({ default: { flows: ['x'] } }, home).default.flows,
+    ).toBeUndefined();
+    expect(
+      normalizePolicy({ default: { flows: true } }, home).default.flows,
+    ).toBeUndefined();
+  });
+
+  it('does not let a flows key reach the prototype', () => {
+    const policy = normalizePolicy(
+      JSON.parse('{"default":{"flows":{"__proto__":["evil.example"],"env:A":[]}}}'),
+      home,
+    );
+
+    expect(Object.keys(policy.default.flows ?? {})).toEqual(['env:A']);
+    expect(Object.getPrototypeOf(policy.default.flows)).toBeNull();
+  });
+
+  it('a drafted flow enforces on the machine it is loaded on', () => {
+    const policy = normalizePolicy(
+      {
+        mode: 'enforce',
+        packages: {
+          tool: {
+            fs: { read: ['~/.npmrc'] },
+            net: { connect: ['registry.npmjs.org', 'other.example'] },
+            flows: { 'file:~/.npmrc': ['registry.npmjs.org'] },
+          },
+        },
+      },
+      home,
+    );
+    const engine = new RulePolicyEngine(policy);
+    const request = (destination: string): CapabilityRequest => ({
+      capability: 'data.egress',
+      package: 'tool',
+      origin: 'dependency',
+      detail: `file:/home/ci/.npmrc → ${destination}`,
+      stack: [],
+    });
+
+    expect(engine.evaluate(request('registry.npmjs.org:443')).allowed).toBe(true);
+    expect(engine.evaluate(request('other.example:443')).allowed).toBe(false);
+  });
+});

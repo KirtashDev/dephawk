@@ -9,6 +9,7 @@ import {
   type RecordFn,
   loadBuiltin,
 } from './support.js';
+import { inspectHostname } from './egress.interceptor.js';
 
 const dns = loadBuiltin('node:dns');
 
@@ -159,8 +160,12 @@ export class DnsInterceptor implements CapabilityInterceptor {
             }
             const host = firstString(args) ?? 'unknown';
             const decision = report(record, 'net.resolve', host);
-            if (!decision.allow) {
-              const error = blockedError(`DNS resolution of ${host}`, decision.reason);
+            // A name that carries a secret in its labels is exfiltration by
+            // itself — no connection ever follows it.
+            const error = decision.allow
+              ? inspectHostname(host, record)
+              : blockedError(`DNS resolution of ${host}`, decision.reason);
+            if (error !== null) {
               if (returnsPromise) {
                 return Promise.reject(error);
               }
