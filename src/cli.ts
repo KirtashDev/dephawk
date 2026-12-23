@@ -12,6 +12,8 @@ import {
   sandboxPlatform,
 } from './composition/os-sandbox.js';
 import { parseConnectList } from './domain/egress.js';
+import { describeApart, setApart } from './domain/installer.js';
+import { installerProfile } from './composition/installer.js';
 import {
   isSandboxKeep,
   SANDBOX_KEEPABLE,
@@ -273,6 +275,9 @@ Options:
   --out <path>           where \`init\` writes the policy (default:
                          dephawk.config.js)
   --force                let \`init\` overwrite an existing policy file
+  --show-installer       with \`guard\`: list the package manager's own calls
+                         (its settings, its registry, the files it unpacks)
+                         with the rest, instead of counting them in one line
 
 Exit codes:
   0   clean, or below the --fail-on level
@@ -551,12 +556,35 @@ export async function run(argv: readonly string[]): Promise<number> {
     }
   }
 
+  // `guard`: which package manager this is and where it lives, worked out
+  // before anything runs — so that nothing the install executes has a say in
+  // what counts as the installer, or in which hosts count as its registry.
+  const installer =
+    subcommand === 'guard' && !parsed.showInstaller
+      ? installerProfile({
+          command,
+          env: process.env,
+          cwd: process.cwd(),
+          registries: installRegistries(
+            process.cwd(),
+            env,
+            readLockfiles(process.cwd()).packages,
+          ),
+        })
+      : null;
+
   const { code: exitCode, started } = await spawnMonitored(
     monitoredCommand,
     monitoredArgs,
     monitoredEnv,
   );
   const events = drainSink(sink);
+  // What the package manager did to be a package manager is set apart from
+  // what is reported and gated on; the recording, the draft and the HTML
+  // report keep every call.
+  const { shown, apart } =
+    installer === null ? { shown: events, apart: [] } : setApart(events, installer);
+  const apartNote = installer === null ? '' : describeApart(apart, installer);
   if (egress !== null) {
     process.stderr.write(egressSummary(egress.attempts()));
     await egress.close();
@@ -598,18 +626,22 @@ export async function run(argv: readonly string[]): Promise<number> {
     return exitCode;
   }
   if (installedMalware && exitCode === 0) {
-    await reportAggregate(events, {
+    await reportAggregate(shown, {
       installGuard: subcommand === 'guard',
       sarifPath,
       mode: policy.mode,
+      all: events,
+      apartNote,
     });
     return ADVISORY_EXIT_CODE;
   }
 
-  await reportAggregate(events, {
+  await reportAggregate(shown, {
     installGuard: subcommand === 'guard',
     sarifPath,
     mode: policy.mode,
+    all: events,
+    apartNote,
   });
 
   if (recordPath !== undefined) {
@@ -627,9 +659,9 @@ export async function run(argv: readonly string[]): Promise<number> {
   if (exitCode !== 0) {
     return exitCode;
   }
-  if (failsThreshold(events, failOn, newBehaviours)) {
+  if (failsThreshold(shown, failOn, newBehaviours)) {
     process.stderr.write(
-      `\ndephawk: failing — ${describeFailure(events, failOn, newBehaviours)} (--fail-on ${failOn})\n`,
+      `\ndephawk: failing — ${describeFailure(shown, failOn, newBehaviours)} (--fail-on ${failOn})\n`,
     );
     return FINDINGS_EXIT_CODE;
   }
@@ -748,6 +780,8 @@ interface ParsedArgs {
   readonly advisoriesUrl: string | undefined;
   /** `--advisories-private`: scopes and names never sent to the feed. */
   readonly advisoriesPrivate: readonly string[];
+  /** `--show-installer`: list the package manager's own calls with the rest. */
+  readonly showInstaller: boolean;
 }
 
 /** Parse `[flags...] <command> [args...]`, or null (after printing an error). */
@@ -764,6 +798,7 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
   let harden = false;
   const hardenKeep: Sealable[] = [];
   let sandbox = false;
+  let showInstaller = false;
   const sandboxKeep: SandboxKeep[] = [];
   const sandboxRead: string[] = [];
   const sandboxWrite: string[] = [];
@@ -822,6 +857,11 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
     }
     if (flag === '--force') {
       force = true;
+      args = args.slice(1);
+      continue;
+    }
+    if (flag === '--show-installer') {
+      showInstaller = true;
       args = args.slice(1);
       continue;
     }
@@ -978,6 +1018,7 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
     advisories,
     advisoriesUrl,
     advisoriesPrivate,
+    showInstaller,
   };
 }
 
@@ -1145,6 +1186,10 @@ interface ReportOptions {
   readonly sarifPath: string | undefined;
   /** The mode the monitored tree ran in, so the report can advise accordingly. */
   readonly mode: Mode;
+  /** Every event, the package manager's own included: the HTML report's. */
+  readonly all: readonly DhEvent[];
+  /** What was set apart, said in a line — or nothing. */
+  readonly apartNote: string;
 }
 
 /** Print one aggregated report, and write the artifacts. */
@@ -1158,7 +1203,10 @@ async function reportAggregate(
     );
   }
   new ConsoleReporter({ mode: options.mode }).report(events);
-  await new HtmlReporter().report(events);
+  if (options.apartNote !== '') {
+    process.stderr.write(options.apartNote);
+  }
+  await new HtmlReporter().report(options.all);
   if (options.sarifPath !== undefined) {
     await new SarifReporter({
       outputPath: options.sarifPath,

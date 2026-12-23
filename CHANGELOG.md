@@ -5,6 +5,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- **`guard` reports what your dependencies did, not what npm does to be npm.**
+  The package manager reads its environment and `.npmrc`, talks to its
+  registry and writes a `package.json` for every package it unpacks; on an
+  install of two packages that was nineteen calls, each marked sensitive, one
+  of them named after a worm, above the seven rows that mattered. Those calls are
+  now counted in one line under the report —
+  `npm itself — 19 calls set apart from the report: …` — and left out of the
+  SARIF file and of `--fail-on`, so `guard --fail-on sensitive` and
+  `--fail-on violation` fail on a dependency and no longer on every install.
+  A call is set apart only if its code is in the directory the command you ran
+  really lives in (never by package name, and never an installer found inside
+  the project) **and** it is install work: a process started, a credential
+  file, a host that is not a registry configured before the install began, a
+  write outside `node_modules`, a named technique or a blocked call is always
+  listed. `--show-installer` lists everything; the HTML report, `--record`
+  and `init` always have every call. For `npm`, `npx`, `pnpm` and `yarn`
+  ([`docs/adr/0019`](docs/adr/0019-the-installers-own-work-set-apart.md)).
+- **The README no longer says `guard --enforce` works by itself.** With no
+  policy, enforce mode stops npm at its own first read of `.npmrc`. It needs a
+  policy that grants the package manager (`dephawk init npm ci` drafts one), or
+  `--sandbox`, which needs none. The new line says how many of the installer's
+  calls your policy refuses.
+
 ## [0.17.0] — 2026-12-23
 
 Under the policy, and past it. The operating system's own sandbox is set from

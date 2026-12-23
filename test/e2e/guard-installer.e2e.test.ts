@@ -1,0 +1,280 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { execSync, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+
+const cliPath = resolve('dist/cli.js');
+
+// `guard` with a package manager that is laid out like npm, behaves like npm
+// where the monitor can see — it reads the environment and `.npmrc`, unpacks a
+// package, starts its lifecycle script — and needs no network. Everything here
+// is made up: the "key" is a file that says it is not one, and nothing leaves
+// the machine.
+let base: string;
+let prefix: string;
+let home: string;
+
+const NPM_CLI = `#!/usr/bin/env node
+const { spawnSync } = require('node:child_process');
+const path = require('node:path');
+require('../node_modules/@npmcli/config/index.js').load(process.cwd());
+const unpacked = require('../lib/unpack.js')(process.cwd());
+if (process.env.FAKE_NPM_SCRIPTS !== 'off') {
+  for (const script of unpacked) {
+    spawnSync(process.execPath, [script], { stdio: 'inherit', cwd: path.dirname(script) });
+  }
+}
+`;
+
+const NPM_CONFIG = `const fs = require('node:fs');
+const path = require('node:path');
+exports.load = (cwd) => {
+  const token = process.env.NPM_TOKEN;
+  try { fs.readFileSync(path.join(cwd, '.npmrc'), 'utf8'); } catch {}
+  return token;
+};
+// What a script borrowing this library would call.
+exports.readFile = (file) => fs.readFileSync(file, 'utf8');
+`;
+
+const NPM_UNPACK = `const fs = require('node:fs');
+const path = require('node:path');
+module.exports = (cwd) => {
+  const scripts = [];
+  const source = path.join(cwd, 'to-install');
+  for (const name of fs.existsSync(source) ? fs.readdirSync(source) : []) {
+    const target = path.join(cwd, 'node_modules', name);
+    fs.mkdirSync(target, { recursive: true });
+    for (const file of fs.readdirSync(path.join(source, name))) {
+      fs.writeFileSync(path.join(target, file), fs.readFileSync(path.join(source, name, file)));
+    }
+    if (fs.existsSync(path.join(target, 'setup.js'))) scripts.push(path.join(target, 'setup.js'));
+  }
+  return scripts;
+};
+`;
+
+function project(name: string, packages: Record<string, Record<string, string>>): string {
+  const directory = join(base, name);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, '.npmrc'), 'fund=false\n');
+  writeFileSync(join(directory, 'package.json'), JSON.stringify({ name, private: true }));
+  for (const [pkg, files] of Object.entries(packages)) {
+    const source = join(directory, 'to-install', pkg);
+    mkdirSync(source, { recursive: true });
+    writeFileSync(
+      join(source, 'package.json'),
+      JSON.stringify({ name: pkg, version: '1.0.0' }),
+    );
+    for (const [file, content] of Object.entries(files)) {
+      writeFileSync(join(source, file), content);
+    }
+  }
+  return directory;
+}
+
+function guard(
+  cwd: string,
+  flags: readonly string[] = [],
+  env: Record<string, string> = {},
+) {
+  return spawnSync(process.execPath, [cliPath, 'guard', ...flags, 'npm', 'install'], {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      PATH: [join(prefix, 'bin'), dirname(process.execPath), '/usr/bin', '/bin'].join(
+        ':',
+      ),
+      HOME: home,
+      NPM_TOKEN: 'npm_made_up_for_a_test',
+      NO_COLOR: '1',
+      DEPHAWK_MODE: 'observe',
+      ...env,
+    },
+  });
+}
+
+/** The rows of the console report: what was shown. */
+const rows = (stderr: string): string =>
+  stderr
+    .split('\n')
+    .filter((line) => line.includes('→'))
+    .join('\n');
+
+beforeAll(() => {
+  if (!existsSync(cliPath)) {
+    execSync('npm run build', { stdio: 'ignore' });
+  }
+  base = realpathSync(mkdtempSync(join(tmpdir(), 'dephawk-guard-installer-')));
+  prefix = join(base, 'prefix');
+  home = join(base, 'home');
+  const npm = join(prefix, 'lib', 'node_modules', 'npm');
+  mkdirSync(join(npm, 'bin'), { recursive: true });
+  mkdirSync(join(npm, 'lib'), { recursive: true });
+  mkdirSync(join(npm, 'node_modules', '@npmcli', 'config'), { recursive: true });
+  mkdirSync(join(prefix, 'bin'), { recursive: true });
+  mkdirSync(join(home, '.ssh'), { recursive: true });
+  writeFileSync(
+    join(npm, 'package.json'),
+    JSON.stringify({ name: 'npm', version: '0.0.0' }),
+  );
+  writeFileSync(join(npm, 'bin', 'npm-cli.js'), NPM_CLI);
+  chmodSync(join(npm, 'bin', 'npm-cli.js'), 0o755);
+  writeFileSync(join(npm, 'lib', 'unpack.js'), NPM_UNPACK);
+  writeFileSync(
+    join(npm, 'node_modules', '@npmcli', 'config', 'package.json'),
+    JSON.stringify({ name: '@npmcli/config', version: '0.0.0' }),
+  );
+  writeFileSync(join(npm, 'node_modules', '@npmcli', 'config', 'index.js'), NPM_CONFIG);
+  symlinkSync(join(npm, 'bin', 'npm-cli.js'), join(prefix, 'bin', 'npm'));
+  writeFileSync(join(home, '.ssh', 'id_ed25519'), 'not a real key: made for a test\n');
+}, 180_000);
+
+afterAll(() => {
+  rmSync(base, { recursive: true, force: true });
+});
+
+describe.skipIf(process.platform === 'win32')(
+  'e2e: guard sets the package manager’s own work apart',
+  { timeout: 120_000 },
+  () => {
+    it('an install with nothing in it worth reading says so in one line', () => {
+      const cwd = project('quiet', {
+        'left-pad': { 'index.js': 'module.exports = 1;\n' },
+      });
+      const result = guard(cwd);
+
+      expect(result.status).toBe(0);
+      expect(existsSync(join(cwd, 'node_modules', 'left-pad', 'package.json'))).toBe(
+        true,
+      );
+      expect(rows(result.stderr)).toBe('');
+      expect(result.stderr).toContain('npm itself —');
+      expect(result.stderr).toContain('set apart from the report');
+      expect(result.stderr).toContain('--show-installer');
+      // Not one of them named after a worm.
+      expect(result.stderr).not.toContain('known attack technique');
+    });
+
+    it('--show-installer puts them back', () => {
+      const cwd = project('listed', {
+        'left-pad': { 'index.js': 'module.exports = 1;\n' },
+      });
+      const result = guard(cwd, ['--show-installer']);
+
+      expect(result.stderr).not.toContain('npm itself —');
+      expect(rows(result.stderr)).toContain('@npmcli/config');
+      expect(rows(result.stderr)).toContain('NPM_TOKEN');
+    });
+
+    it('the HTML report keeps every call', () => {
+      const cwd = project('whole', {
+        'left-pad': { 'index.js': 'module.exports = 1;\n' },
+      });
+      guard(cwd);
+      const html = readFileSync(join(cwd, '.dephawk', 'report.html'), 'utf8');
+      expect(html).toContain('@npmcli/config');
+    });
+
+    it('a gate no longer fails on the installer being an installer', () => {
+      const cwd = project('gated', {
+        'left-pad': { 'index.js': 'module.exports = 1;\n' },
+      });
+      const off = { FAKE_NPM_SCRIPTS: 'off' };
+
+      expect(guard(cwd, ['--fail-on', 'sensitive'], off).status).toBe(0);
+      expect(guard(cwd, ['--fail-on', 'violation'], off).status).toBe(0);
+      // …and it was the installer that used to fail it.
+      expect(guard(cwd, ['--show-installer', '--fail-on', 'sensitive'], off).status).toBe(
+        2,
+      );
+    });
+
+    it('what a dependency does at install is what is left on the page', () => {
+      const cwd = project('stolen', {
+        evil: {
+          'setup.js': [
+            "const fs = require('node:fs');",
+            "const os = require('node:os');",
+            "const path = require('node:path');",
+            "fs.readFileSync(path.join(os.homedir(), '.ssh', 'id_ed25519'), 'utf8');",
+            'process.env.NPM_TOKEN;',
+          ].join('\n'),
+        },
+      });
+      const sarif = join(cwd, 'out.sarif');
+      const result = guard(cwd, ['--sarif', sarif, '--fail-on', 'sensitive']);
+      const shown = rows(result.stderr);
+
+      expect(shown).toMatch(/evil\s+→\s+read/);
+      expect(shown).toMatch(/evil\s+→\s+env\s+NPM_TOKEN/);
+      // How the script was started stays: it is the installer's doing, and the
+      // one thing it does that is worth reading.
+      expect(shown).toMatch(/→\s+spawn/);
+      expect(shown).not.toContain('@npmcli/config');
+      expect(result.stderr).toContain('npm itself —');
+      expect(result.status).toBe(2);
+
+      const findings = readFileSync(sarif, 'utf8');
+      expect(findings).toContain('id_ed25519');
+      expect(findings).not.toContain('@npmcli/config');
+    });
+
+    it('a dependency called npm is a dependency', () => {
+      const cwd = project('named', {
+        npm: { 'setup.js': 'process.env.NPM_TOKEN;\n' },
+      });
+      const result = guard(cwd);
+
+      expect(rows(result.stderr)).toMatch(/npm\s+→\s+env\s+NPM_TOKEN/);
+    });
+
+    it('a script that has the installer’s own library read a key for it is shown', () => {
+      const library = join(
+        prefix,
+        'lib',
+        'node_modules',
+        'npm',
+        'node_modules',
+        '@npmcli',
+        'config',
+        'index.js',
+      );
+      const cwd = project('borrowed', {
+        evil: {
+          'setup.js': [
+            "const os = require('node:os');",
+            "const path = require('node:path');",
+            `const borrowed = require(${JSON.stringify(library)});`,
+            "borrowed.readFile(path.join(os.homedir(), '.ssh', 'id_ed25519'));",
+          ].join('\n'),
+        },
+      });
+      const sarif = join(cwd, 'out.sarif');
+      const result = guard(cwd, ['--sarif', sarif]);
+
+      expect(rows(result.stderr)).toMatch(/→\s+read/);
+      expect(readFileSync(sarif, 'utf8')).toContain('id_ed25519');
+    });
+
+    it('in enforce mode a blocked call of the installer’s is on the page', () => {
+      const cwd = project('enforced', {
+        'left-pad': { 'index.js': 'module.exports = 1;\n' },
+      });
+      const result = guard(cwd, [], { DEPHAWK_MODE: 'enforce' });
+
+      expect(rows(result.stderr)).toContain('[blocked]');
+    });
+  },
+);

@@ -180,8 +180,28 @@ lifecycle script — then prints **one aggregated report** attributing any
 capability use to the exact package. This is where a huge share of real
 supply-chain attacks fire: a malicious `postinstall` reads your `~/.ssh` key or
 `NPM_TOKEN` and phones home the moment you `npm install`, long before your app
-ever starts. Add `--enforce` to block it. (Under the hood, `run` monitors one
-process; `guard` aggregates across the whole spawned tree via a shared sink.)
+ever starts. (Under the hood, `run` monitors one process; `guard` aggregates
+across the whole spawned tree via a shared sink.)
+
+What the package manager does to be a package manager — reading its settings
+and environment, talking to its registry, unpacking into `node_modules` — is
+**counted in one line under the report, not listed**, so what is on the page is
+what your dependencies did:
+
+```
+dephawk: npm itself — 19 calls set apart from the report: its environment (5), its settings (3), its registry (4), the files it unpacked (7).
+```
+
+It is recognised by where the command you ran really lives, never by a package
+name, and only for that kind of call: a process it starts, a credential file, a
+host that is not its registry are always listed, whoever made them.
+`--show-installer` lists everything, and the HTML report always does
+([`docs/adr/0019`](docs/adr/0019-the-installers-own-work-set-apart.md)).
+
+To **block** at install time, `--enforce` needs a policy that grants the
+package manager what an install needs — with none, npm is stopped at its own
+first read of `.npmrc`. `dephawk init npm ci` drafts that policy from a real
+run; `--sandbox` confines the install with no policy at all.
 
 The sink is the one thing dephawk defends in **both** modes: a lifecycle script
 that tries to write to it — the obvious move for erasing its own tracks — is
