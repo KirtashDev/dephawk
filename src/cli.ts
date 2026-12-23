@@ -29,6 +29,21 @@ import {
   type BaselineDiff,
 } from './domain/behaviour-baseline.js';
 import { draftPolicy } from './domain/policy-draft.js';
+import {
+  SEALABLE,
+  SEALED_LABEL,
+  isSealable,
+  processCeiling,
+  type ProcessCeiling,
+  type Sealable,
+} from './domain/process-ceiling.js';
+import {
+  NODE_PERMISSION_SINCE,
+  nodePermissionFlags,
+  probeNodeVersion,
+  runtimeName,
+  withDenoCeiling,
+} from './composition/harden.js';
 import { PERMISSIVE_POLICY, type Mode } from './domain/policy.js';
 import { DEPHAWK_CONFIG_BASENAMES } from './domain/protected-path.js';
 import { FileConfigPolicyLoader } from './adapters/config/policy-loader.js';
@@ -178,6 +193,13 @@ Options:
                            new        --replay found behaviour the baseline
                                       did not have
   --sarif <path>         also write SARIF 2.1.0 for GitHub code scanning
+  --harden               also turn on the runtime's own permission system
+                         (Node 22.13+, Deno) for what your policy grants to no
+                         package: child processes and workers, native addons
+                         and WASI, the inspector. Applies to the whole
+                         process, your own code included
+  --harden-keep <list>   with --harden, classes your own code needs:
+                         spawn, native, inspector (comma-separated)
   --record <path>        write what this run did, to diff against later
   --replay <path>        report what changed since that recording
   --out <path>           where \`init\` writes the policy (default:
@@ -321,11 +343,23 @@ export async function run(argv: readonly string[]): Promise<number> {
     ...(baselinePath === null ? {} : { DEPHAWK_BASELINE: baselinePath }),
   };
 
-  const { code: exitCode, started } = await spawnMonitored(
-    command,
-    withDenoPreload(command, commandArgs, registerUrl),
-    env,
-  );
+  // `--harden`: under dephawk's per-package decisions, the runtime's own
+  // per-process ones, for what the policy grants to nobody.
+  let monitoredArgs = withDenoPreload(command, commandArgs, registerUrl);
+  if (parsed.harden && !drafting) {
+    const hardened = applyCeiling(
+      processCeiling(policy, parsed.hardenKeep),
+      command,
+      monitoredArgs,
+      env,
+    );
+    if (hardened === null) {
+      return 1;
+    }
+    monitoredArgs = hardened;
+  }
+
+  const { code: exitCode, started } = await spawnMonitored(command, monitoredArgs, env);
   const events = drainSink(sink);
 
   // Nothing ran, so there is nothing to report on. Writing an empty report for
@@ -459,6 +493,10 @@ interface ParsedArgs {
   readonly force: boolean;
   readonly recordPath: string | undefined;
   readonly replayPath: string | undefined;
+  /** `--harden`: also apply the runtime's own permission flags. */
+  readonly harden: boolean;
+  /** `--harden-keep`: classes the application itself needs. */
+  readonly hardenKeep: readonly Sealable[];
 }
 
 /** Parse `[flags...] <command> [args...]`, or null (after printing an error). */
@@ -472,6 +510,8 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
   let force = false;
   let recordPath: string | undefined;
   let replayPath: string | undefined;
+  let harden = false;
+  const hardenKeep: Sealable[] = [];
   while (args[0] !== undefined && args[0].startsWith('--')) {
     const flag = args[0];
     if (flag === '--') {
@@ -539,6 +579,25 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
       args = args.slice(2);
       continue;
     }
+    if (flag === '--harden') {
+      harden = true;
+      args = args.slice(1);
+      continue;
+    }
+    if (flag === '--harden-keep') {
+      const names = (args[1] ?? '').split(',').filter((name) => name.length > 0);
+      const unknown = names.find((name) => !isSealable(name));
+      if (names.length === 0 || unknown !== undefined) {
+        process.stderr.write(
+          `dephawk: --harden-keep expects a comma-separated list of ${SEALABLE.join(', ')}\n`,
+        );
+        return null;
+      }
+      hardenKeep.push(...names.filter(isSealable));
+      harden = true;
+      args = args.slice(2);
+      continue;
+    }
     process.stderr.write(`dephawk: unknown option ${flag}\n\n${USAGE}`);
     return null;
   }
@@ -559,6 +618,8 @@ function parseArgs(input: readonly string[]): ParsedArgs | null {
     force,
     recordPath,
     replayPath,
+    harden,
+    hardenKeep,
   };
 }
 
@@ -607,6 +668,69 @@ function safeHome(): string {
   } catch {
     return '';
   }
+}
+
+/**
+ * Apply a process ceiling to the command about to run: permission flags into
+ * `NODE_OPTIONS` (which the whole tree inherits, and dephawk puts back into any
+ * child started without them), `--deny-*` onto a `deno` command line. Says on
+ * stderr what was withheld, so a refusal that follows is not a mystery.
+ *
+ * Returns the argv to run, or null — after saying why — when the runtime has no
+ * permission system to apply it with. Hardening that silently did nothing
+ * would be worse than none.
+ */
+function applyCeiling(
+  ceiling: ProcessCeiling,
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+): string[] | null {
+  const runtime = runtimeName(command);
+  const withheld =
+    ceiling.sealed.length === 0
+      ? 'nothing (your policy grants every class to some package)'
+      : ceiling.sealed.map((name) => SEALED_LABEL[name]).join(', ');
+
+  if (runtime === 'bun' || runtime === 'bunx') {
+    process.stderr.write(
+      'dephawk: --harden has nothing to apply on Bun, which has no permission system. ' +
+        'Run without it, or isolate the process from outside (docs/hardening.md).\n',
+    );
+    return null;
+  }
+  if (runtime === 'deno') {
+    // Deno's own names, and only what it has a flag for: it gates neither
+    // workers nor its inspector.
+    const denied = [
+      ...(ceiling.sealed.includes('spawn') ? ['subprocesses (--deny-run)'] : []),
+      ...(ceiling.sealed.includes('native') ? ['native libraries (--deny-ffi)'] : []),
+    ];
+    process.stderr.write(
+      `dephawk: hardened (deno) — withheld from the whole process: ${
+        denied.length === 0 ? 'nothing' : denied.join(', ')
+      }\n`,
+    );
+    return withDenoCeiling(args, ceiling);
+  }
+
+  const version = probeNodeVersion(command, env);
+  const flags = version === null ? null : nodePermissionFlags(ceiling, version);
+  if (flags === null) {
+    const found = version === null ? 'no node found' : `node ${version.join('.')}`;
+    process.stderr.write(
+      `dephawk: --harden needs Node ${NODE_PERMISSION_SINCE.join('.')} or later for its permission model (${found}).\n`,
+    );
+    return null;
+  }
+  env['NODE_OPTIONS'] = [env['NODE_OPTIONS'] ?? '', ...flags]
+    .filter((part) => part.length > 0)
+    .join(' ');
+  process.stderr.write(
+    `dephawk: hardened (node ${version?.join('.') ?? ''}) — withheld from the whole process: ${withheld}\n` +
+      '         your own code included; --harden-keep <class> keeps one\n',
+  );
+  return args;
 }
 
 /** The outcome of trying to run the monitored command. */

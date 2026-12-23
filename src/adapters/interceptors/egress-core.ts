@@ -179,3 +179,27 @@ export function hostPort(host: string, port: unknown): string {
   const shown = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
   return typeof port === 'number' && port > 0 ? `${shown}:${port}` : shown;
 }
+
+/**
+ * The native handle under a `dgram` socket. Node keeps it in a state object
+ * behind a private symbol; there is no public way to reach it.
+ */
+export function datagramHandle(socket: unknown): object | undefined {
+  if (typeof socket !== 'object' || socket === null) {
+    return undefined;
+  }
+  try {
+    for (const symbol of Object.getOwnPropertySymbols(socket)) {
+      const state: unknown = (socket as Record<symbol, unknown>)[symbol];
+      if (typeof state === 'object' && state !== null) {
+        const handle = (state as { handle?: unknown }).handle;
+        if (typeof handle === 'object' && handle !== null) {
+          return handle;
+        }
+      }
+    }
+  } catch {
+    /* an exotic socket: its sends are attributed by the live stack alone */
+  }
+  return undefined;
+}

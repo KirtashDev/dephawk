@@ -24,13 +24,22 @@ import { fileURLToPath } from 'node:url';
 
 /** The parts of the environment that must reach every child process. */
 export interface MonitoringEnv {
-  /** `--import …` fragments that must appear in the child's `NODE_OPTIONS`. */
+  /**
+   * Fragments that must appear in the child's `NODE_OPTIONS`: the `--import`
+   * that loads dephawk and, on a hardened run, the permission-model flags.
+   */
   readonly imports: readonly string[];
   /** `DEPHAWK_*` variables, captured before untrusted code could touch them. */
   readonly variables: Readonly<Record<string, string>>;
 }
 
 const IMPORT_FLAG = /--import(?:=|\s+)(\S+)/g;
+/**
+ * Node's permission-model flags. A hardened run (`dephawk run --harden`) puts
+ * them in `NODE_OPTIONS`, and they are part of what a child must not be
+ * started without: a spawn that drops them drops the ceiling.
+ */
+const PERMISSION_FLAG = /--(?:permission|allow-[a-z-]+(?:=\S+)?)(?=\s|$)/g;
 const DEPHAWK_PREFIX = 'DEPHAWK_';
 
 /**
@@ -59,12 +68,16 @@ export function captureMonitoringEnv(
   env: NodeJS.ProcessEnv,
   registerUrl?: string,
 ): MonitoringEnv {
-  const imports = [...(env['NODE_OPTIONS'] ?? '').matchAll(IMPORT_FLAG)].map(
-    (match) => match[0],
-  );
+  const options = env['NODE_OPTIONS'] ?? '';
+  const imports = [...options.matchAll(IMPORT_FLAG)].map((match) => match[0]);
 
   if (registerUrl !== undefined && !imports.some((flag) => flag.includes(registerUrl))) {
     imports.push(`--import ${registerUrl}`);
+  }
+  // Only when the model is on: a stray `--allow-fs-read` without `--permission`
+  // means nothing to Node, and is not dephawk's to insist on.
+  if (/--permission(?=\s|$)/.test(options)) {
+    imports.push(...[...options.matchAll(PERMISSION_FLAG)].map((match) => match[0]));
   }
 
   const variables: Record<string, string> = {};

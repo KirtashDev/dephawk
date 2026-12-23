@@ -2,6 +2,7 @@ import type { CapabilityInterceptor, Disposable } from '../../application/ports.
 import { dnsDestination, formatFlow } from '../../domain/flow.js';
 import {
   DroppedWrite,
+  datagramHandle,
   hostPort,
   inspectOutbound,
   resetEgressState,
@@ -303,14 +304,14 @@ function isLocalHandle(handle: object): boolean {
 function hookHandles(record: RecordFn, restores: (() => void)[]): void {
   const classes = nativeClasses();
   const tcp = prototypeOf(classes['TCP']);
-  const udp = prototypeOf(classes['UDP']);
+  let udp = prototypeOf(classes['UDP']);
   tcpPeerName = method(tcp, 'getpeername');
-  udpPeerName = method(udp, 'getpeername');
 
   const done = new Set<object>();
-  for (const name of ['TCP', 'Pipe', 'TTY', 'TLSWrap']) {
+  /** Wrap the write methods on whichever prototype in `start`'s chain owns them. */
+  const adopt = (start: object | null): void => {
     for (
-      let proto: object | null = prototypeOf(classes[name]);
+      let proto: object | null = start;
       proto !== null && proto !== Object.prototype;
       proto = Object.getPrototypeOf(proto) as object | null
     ) {
@@ -342,7 +343,23 @@ function hookHandles(record: RecordFn, restores: (() => void)[]): void {
         }
       }
     }
+  };
+
+  for (const name of ['TCP', 'Pipe', 'TTY', 'TLSWrap']) {
+    adopt(prototypeOf(classes[name]));
   }
+  if (done.size === 0) {
+    // Node's permission model (`--permission`) refuses `process.binding` to
+    // everyone, dephawk included. The same prototypes are reachable from
+    // handles this process already owns, asked for here — before any
+    // dependency has run — so nothing they say can have been arranged: TCP,
+    // pipes and terminals share the one that carries the write methods.
+    for (const handle of ownHandles()) {
+      adopt(Object.getPrototypeOf(handle) as object | null);
+    }
+    udp ??= datagramPrototype();
+  }
+  udpPeerName = method(udp, 'getpeername');
 
   // A TLS session layered on a socket that is already connected (STARTTLS, an
   // HTTPS request through a proxy tunnel) never passes `connect`: the new
@@ -355,6 +372,12 @@ function hookHandles(record: RecordFn, restores: (() => void)[]): void {
       (original) =>
         function (this: object, ...args: unknown[]): unknown {
           const wrapped: unknown = original.apply(this, args);
+          // Where the class could not be had at install, this is the first
+          // sight of it: a handle the real `_wrapHandle` has just made, which
+          // nothing else has touched. A no-op once adopted.
+          if (typeof wrapped === 'object' && wrapped !== null) {
+            adopt(Object.getPrototypeOf(wrapped) as object | null);
+          }
           try {
             const under = handleNote(
               (args[0] as { _handle?: unknown } | undefined)?._handle,
@@ -402,6 +425,50 @@ function hookHandles(record: RecordFn, restores: (() => void)[]): void {
       }
     }
   }
+}
+
+/** The native handles under this process's own output streams, where they have one. */
+function ownHandles(): object[] {
+  const found: object[] = [];
+  for (const name of ['stderr', 'stdout'] as const) {
+    try {
+      // A stream redirected to a file has no handle; that is not an error.
+      const handle = (process[name] as { _handle?: unknown })._handle;
+      if (typeof handle === 'object' && handle !== null) {
+        found.push(handle);
+      }
+    } catch {
+      /* a closed descriptor: nothing to learn from it */
+    }
+  }
+  return found;
+}
+
+/**
+ * `UDP.prototype`, from a datagram socket made for the purpose and closed at
+ * once. Making one opens nothing: a UDP socket has no port until it is bound.
+ */
+function datagramPrototype(): Record<string, unknown> | null {
+  try {
+    const socket = loadBuiltin<{
+      createSocket: (type: string) => { close: () => void };
+    }>('node:dgram').createSocket('udp4');
+    const handle = datagramHandle(socket);
+    socket.close();
+    for (
+      let proto: object | null =
+        handle === undefined ? null : Object.getPrototypeOf(handle);
+      proto !== null && proto !== Object.prototype;
+      proto = Object.getPrototypeOf(proto) as object | null
+    ) {
+      if (Object.prototype.hasOwnProperty.call(proto, 'send')) {
+        return proto as Record<string, unknown>;
+      }
+    }
+  } catch {
+    /* no datagram sockets here: their sends are read above the handle instead */
+  }
+  return null;
 }
 
 /** The handle classes, or nothing where the runtime will not give them. */
