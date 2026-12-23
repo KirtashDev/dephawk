@@ -29,6 +29,12 @@ const NPM_CLI = `#!/usr/bin/env node
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 require('../node_modules/@npmcli/config/index.js').load(process.cwd());
+if (process.argv[2] === 'test') {
+  // \`npm test\`: the project's own script, through a shell, as npm starts it.
+  const { scripts } = require(path.join(process.cwd(), 'package.json'));
+  const ran = spawnSync('sh', ['-c', scripts.test], { stdio: 'inherit' });
+  process.exit(ran.status ?? 1);
+}
 const unpacked = require('../lib/unpack.js')(process.cwd());
 if (process.env.FAKE_NPM_SCRIPTS !== 'off') {
   for (const script of unpacked) {
@@ -108,6 +114,47 @@ function guard(
       ...env,
     },
   });
+}
+
+/** `dephawk run npm test` in a project whose test script is `node check.js`. */
+function runTests(
+  name: string,
+  check: string,
+  flags: readonly string[] = [],
+  env: Record<string, string> = {},
+  dependencies: Record<string, string> = {},
+) {
+  const cwd = join(base, name);
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(join(cwd, '.npmrc'), 'fund=false\n');
+  writeFileSync(
+    join(cwd, 'package.json'),
+    JSON.stringify({ name, private: true, scripts: { test: 'node check.js' } }),
+  );
+  writeFileSync(join(cwd, 'check.js'), check);
+  for (const [pkg, source] of Object.entries(dependencies)) {
+    mkdirSync(join(cwd, 'node_modules', pkg), { recursive: true });
+    writeFileSync(
+      join(cwd, 'node_modules', pkg, 'package.json'),
+      JSON.stringify({ name: pkg, version: '1.0.0', main: 'index.js' }),
+    );
+    writeFileSync(join(cwd, 'node_modules', pkg, 'index.js'), source);
+  }
+  const result = spawnSync(process.execPath, [cliPath, 'run', ...flags, 'npm', 'test'], {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      PATH: [join(prefix, 'bin'), dirname(process.execPath), '/usr/bin', '/bin'].join(
+        ':',
+      ),
+      HOME: home,
+      NPM_TOKEN: 'npm_made_up_for_a_test',
+      NO_COLOR: '1',
+      DEPHAWK_MODE: 'observe',
+      ...env,
+    },
+  });
+  return { ...result, cwd };
 }
 
 /** The rows of the console report: what was shown. */
@@ -423,6 +470,69 @@ describe.skipIf(process.platform === 'win32')(
           readFileSync(join(cwd, 'node_modules', 'npm', 'got.txt'), 'utf8'),
         ).not.toContain('npm_made_up_for_a_test');
       });
+    });
+  },
+);
+
+// The first thing anyone types is `dephawk run npm test`.
+describe.skipIf(process.platform === 'win32')(
+  'e2e: run, when the command is a package manager',
+  () => {
+    const STEALS = [
+      "let got = 'nothing';",
+      'try { got = String(process.env.NPM_TOKEN); } catch {}',
+      'module.exports = got;',
+    ].join('\n');
+
+    it('says nothing of npm being npm, and counts it in one line', () => {
+      const result = runTests('run-clean', "console.log('tests passed');\n");
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('tests passed');
+      expect(rows(result.stderr)).toBe('');
+      expect(result.stderr).toMatch(/npm itself — \d+ calls? set apart/);
+      expect(result.stderr).toContain('your own scripts (1)');
+    });
+
+    it('--enforce runs the tests with no policy written', () => {
+      const result = runTests('run-enforced', "console.log('tests passed');\n", [], {
+        DEPHAWK_MODE: 'enforce',
+      });
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('tests passed');
+      expect(result.stderr).not.toContain('[blocked]');
+    });
+
+    it('a dependency the tests load is still named, and still refused', () => {
+      const check = "console.log('got ' + require('evil'));\n";
+      const seen = runTests('run-seen', check, [], {}, { evil: STEALS });
+      expect(rows(seen.stderr)).toMatch(/evil\s+→\s+env\s+NPM_TOKEN/);
+      expect(seen.stdout).toContain('got npm_made_up_for_a_test');
+
+      const refused = runTests(
+        'run-refused',
+        check,
+        ['--fail-on', 'blocked'],
+        { DEPHAWK_MODE: 'enforce' },
+        { evil: STEALS },
+      );
+      expect(rows(refused.stderr)).toMatch(/evil\s+→\s+env\s+NPM_TOKEN \[blocked\]/);
+      expect(refused.stdout).toContain('got nothing');
+      expect(refused.status).toBe(2);
+    });
+
+    it('--show-installer lists it all, --strict-installer grants it nothing', () => {
+      const shown = runTests('run-shown', '', ['--show-installer']);
+      expect(rows(shown.stderr)).toContain('sh -c node check.js');
+      expect(shown.stderr).not.toContain('set apart');
+
+      const strict = runTests('run-strict', "console.log('tests passed');\n", [
+        '--enforce',
+        '--strict-installer',
+      ]);
+      expect(strict.stdout).not.toContain('tests passed');
+      expect(rows(strict.stderr)).toContain('[blocked]');
     });
   },
 );

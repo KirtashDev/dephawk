@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A way past dephawk (security report)
+    url: https://github.com/KirtashDev/dephawk/security/advisories/new
+    about: A dependency doing something dephawk misses or cannot block. Reported privately — see SECURITY.md.

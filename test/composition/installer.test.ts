@@ -121,6 +121,42 @@ describe.skipIf(process.platform === 'win32')('installerProfile', () => {
     expect(ask('npm', evil)).toBeNull();
   });
 
+  describe('the project’s own scripts, for `run`', () => {
+    const withScripts = (manifest: string) => {
+      const cwd = join(base, `scripts-${String(Math.random()).slice(2)}`);
+      mkdirSync(cwd, { recursive: true });
+      writeFileSync(join(cwd, 'package.json'), manifest);
+      return installerProfile({
+        command: 'npm',
+        env: { PATH: join(prefix, 'bin') },
+        cwd,
+        home: join(base, 'home'),
+        registries: [],
+        ownScripts: true,
+      });
+    };
+
+    it('are read from its package.json before anything runs', () => {
+      const found = withScripts(
+        JSON.stringify({ scripts: { test: 'vitest run', build: 'tsup', empty: '  ' } }),
+      );
+      expect(found?.scripts).toEqual(['vitest run', 'tsup']);
+    });
+
+    it.each([
+      ['no scripts', '{"name":"x"}'],
+      ['scripts that are not a map', '{"scripts":"vitest"}'],
+      ['a script that is not text', '{"scripts":{"test":42}}'],
+      ['a manifest that does not parse', '{'],
+    ])('are none when there are %s', (_what, manifest) => {
+      expect(withScripts(manifest)?.scripts).toEqual([]);
+    });
+
+    it('are not read at all unless asked for: `guard` lists every script started', () => {
+      expect(ask('npm', join(prefix, 'bin'))).not.toHaveProperty('scripts');
+    });
+  });
+
   it('names the project by its real path too, when it is reached through a link', () => {
     const link = join(base, 'link-to-project');
     symlinkSync(project, link);

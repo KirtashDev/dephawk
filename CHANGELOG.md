@@ -5,6 +5,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`dephawk run npm test` reports your dependencies, not npm.** The first
+  command in the README listed five rows of npm being npm — `@npmcli/config`
+  reading `.npmrc`, `@npmcli/promise-spawn` starting your test script — and
+  with `--enforce` it stopped npm before a test had run. What 0.17.1 did for
+  `guard` now holds for `run` whenever the command is a package manager
+  (`npm test`, `npm run build`, `pnpm test`, `npx …`): its own work is counted
+  in one line under the report, and in its own process it may do it under
+  `--enforce`. One thing more is set apart here and not under `guard`: the
+  package manager starting **one of your project's own scripts, word for
+  word**, as `package.json` had them before the run. Any other process it
+  starts is a row. A dependency your tests load is named and refused exactly
+  as before. `--show-installer` and `--strict-installer` apply to both. Run
+  against the real npm 11 and pnpm 10.
+- pnpm's `process.binding(util)` is no longer a row under `guard`: it was
+  allowed in 0.17.1 and still listed.
+
+### Changed
+
+- **The README opens with three commands, where it sits next to the other
+  tools, and where to start contributing.** The technique lists are folded
+  away. `CONTRIBUTING.md` gains "Where to start", and the repository issue
+  templates for a noisy report, a bug and a real-world attack sample.
+
 ## [0.17.1] — 2026-12-23
 
 `guard`, on an install as it really is. The report no longer opens with the

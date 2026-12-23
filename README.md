@@ -7,6 +7,8 @@
 **See — and block — what your dependencies actually do at runtime:**
 reading your SSH keys, phoning home, spawning shells.
 
+Open source (MIT) · zero dependencies · no account · no telemetry
+
 **[dephawk-web.vercel.app](https://dephawk-web.vercel.app)** — see what popular packages do, and how to wire it into your AI agent.
 
 [![website](https://img.shields.io/badge/demo-dephawk--web.vercel.app-7aa2f7)](https://dephawk-web.vercel.app)
@@ -31,8 +33,15 @@ the environment, dephawk records it, attributes it to the exact package, and —
 if you want — **blocks it**.
 
 ```bash
-npx dephawk run npm test
+npx dephawk run npm test            # watch: what do my dependencies do while my tests run?
+npx dephawk guard --enforce npm ci  # block: a postinstall that goes for your keys is refused
+npx dephawk x esbuild               # vet one package in a throwaway sandbox
 ```
+
+No config file, no sign-up, nothing to add to your code. It says
+[what it cannot do](#how-it-works-and-what-it-cant-do) as plainly as what it
+can — and it is open source to be built with other people:
+[here is where to start](#contributing).
 
 <div align="center">
 
@@ -73,6 +82,31 @@ names the package behind every single one — not one line says "unattributed"
 > The second reads only to count what it found, posts that count to the same
 > `.invalid` host, and plants its "workflow" inside its own directory
 > ([here](examples/demo/just-published/setup.js)).
+
+## Next to the other tools
+
+There is no single best tool here: they answer different questions.
+
+| kind                           | examples                                         | the question it answers                    | when            | names the package | holds against native code |
+| ------------------------------ | ------------------------------------------------ | ------------------------------------------ | --------------- | ----------------- | ------------------------- |
+| install firewall               | Socket Firewall, Aikido Safe Chain, Datadog SCFW | is this package on a list of known malware | before download | yes               | not applicable            |
+| per-package policy, in process | **dephawk**, LavaMoat, Sandworm Guard            | may this package do this                   | while it runs   | yes               | no                        |
+| runtime permissions            | `node --permission`, Deno's flags                | may this process do this                   | while it runs   | no                | partly                    |
+| kernel, in CI                  | StepSecurity Harden-Runner                       | may this job talk to this host             | while it runs   | no                | yes                       |
+
+dephawk is the second row, and reaches into the other three with one policy
+and one report: `--advisories` (known malware, before the install),
+`--harden` (the runtime's own permissions) and `--sandbox` (the operating
+system's, on macOS and Linux). Every refusal comes with the name of the
+package that asked.
+
+**Where it is behind:** a vendor's analysts will list some malware sooner than
+the open feed dephawk reads; LavaMoat confines a package by construction, which
+is stronger than tracing a call back to it; Windows has no sandbox. The whole
+comparison, with sources, is in [`docs/comparison.md`](docs/comparison.md).
+
+<details>
+<summary><b>What it recognises</b> — 13 capability classes, 21 interceptors, the named techniques of the 2026 npm campaigns</summary>
 
 > 🛡️ **Hardened release by release.** dephawk watches **13 capability classes**
 > across **21 interceptors**, and every version closes another real bypass —
@@ -134,6 +168,8 @@ names the package behind every single one — not one line says "unattributed"
 >   webhooks, IPFS, ephemeral tunnels), and — the signature every stealer shares —
 >   **likely credential exfiltration** (the same dependency reads a secret and _then_
 >   reaches the network). Each finding says, in one plain line, what it is.
+
+</details>
 
 ## Why
 
@@ -197,6 +233,10 @@ name, and only for that kind of call: a process it starts, a credential file, a
 host that is not its registry are always listed, whoever made them.
 `--show-installer` lists everything, and the HTML report always does
 ([`docs/adr/0019`](docs/adr/0019-the-installers-own-work-set-apart.md)).
+
+The same goes for `dephawk run npm test`, or any `run` of a package manager:
+npm's own work is counted in that one line, and so is npm starting your own
+script, so the rows left are what your dependencies did.
 
 To **block** at install time, add `--enforce` — no policy needed:
 
@@ -967,10 +1007,24 @@ limitation, and how fixes ship: [`SECURITY.md`](./SECURITY.md).
 
 ## Contributing
 
-dephawk is written and maintained by one person, so treat response times as
-best-effort. Issues, security reports and real-world attack samples are all
-welcome — for anything larger than a bug fix, open an issue first. See
-[`CONTRIBUTING.md`](./CONTRIBUTING.md).
+dephawk is open source so that it can be built by more than one person, and
+there is room at every level:
+
+- **No code:** run `npx dephawk run npm test` on a real project and
+  [report what was noisy or wrong](https://github.com/KirtashDev/dephawk/issues/new/choose).
+  Try it somewhere it has never been tried — yarn, Windows, a monorepo.
+- **Security people:** [66 ways around dephawk](docs/red-team.md) are in the
+  repository with their outcome. Find the 67th
+  ([privately](./SECURITY.md) if it works).
+- **Real-world samples:** what a published malicious package actually did,
+  described so it can become a fixture.
+- **Code:** the [declared gaps](docs/red-team.md#the-declared-gaps) (Deno's own
+  API, Windows sandboxing, UDP) and anything labelled
+  [`good first issue`](https://github.com/KirtashDev/dephawk/labels/good%20first%20issue).
+
+[`CONTRIBUTING.md`](./CONTRIBUTING.md) has the setup, the layout and the rules
+that keep a security tool trustworthy. It is maintained by one person today, so
+answers are best-effort — every issue and pull request gets read.
 
 ## Support
 

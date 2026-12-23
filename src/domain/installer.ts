@@ -21,6 +21,13 @@ export interface InstallerProfile {
   readonly projects: readonly string[];
   /** Its own cache and store directories, where it keeps what it downloads. */
   readonly stores: readonly string[];
+  /**
+   * The project's own scripts, as its `package.json` had them before the run.
+   * Given by `run` only: under `dephawk run npm test`, the package manager
+   * starting `sh -c <your test script>` is the thing you asked for. `guard`
+   * leaves it out — during an install every script started is worth a row.
+   */
+  readonly scripts?: readonly string[];
 }
 
 /** As much of a call as deciding whose work it is takes. */
@@ -141,12 +148,30 @@ function isUnpacked(path: string, profile: InstallerProfile): boolean {
  * hosts the install talks to anyway, and a file under `node_modules` is what
  * an install is for.
  *
- * Never: a process started (that is how a lifecycle script begins), anything
+ * Never: a process started (that is how a lifecycle script begins) — except,
+ * under `run`, the project's own script word for word — anything
  * outside the project and the cache, any host that is not a registry, and any
  * named technique — but one. Unpacking a package writes its `package.json`,
  * which is the `manifest-tamper` pattern exactly, and every install does it.
  */
 export function isInstallWork(call: InstallerCall, profile: InstallerProfile): boolean {
+  return isWork(call, profile);
+}
+
+/**
+ * Whether a spawn is the package manager running one of the project's own
+ * scripts: `sh -c <the script, word for word>`, with whatever arguments were
+ * passed on after it. Word for word, from a list read before anything ran —
+ * a script something wrote into `package.json` during the run is not on it.
+ */
+function isOwnScript(detail: string, scripts: readonly string[]): boolean {
+  return scripts.some((script) => {
+    const command = `sh -c ${script}`;
+    return detail === command || detail.startsWith(`${command} `);
+  });
+}
+
+function isWork(call: InstallerCall, profile: InstallerProfile): boolean {
   const detail = windowsToPosix(call.detail);
   const technique = detectTechnique(call.capability, call.detail, call.origin);
   switch (call.capability) {
@@ -173,7 +198,16 @@ export function isInstallWork(call: InstallerCall, profile: InstallerProfile): b
       );
     case 'process.native':
       // A native addon out of its own directory: pnpm links files with one.
-      return technique === null && profile.roots.some((root) => inside(detail, root));
+      // And the one raw binding a package manager's own code is known to ask
+      // for (pnpm 10 does): `util` inspects values and does no I/O. `fs`,
+      // `tcp_wrap`, `spawn_sync` and the rest are no part of an install.
+      return (
+        technique === null &&
+        (call.detail === 'process.binding(util)' ||
+          profile.roots.some((root) => inside(detail, root)))
+      );
+    case 'process.spawn':
+      return technique === null && isOwnScript(call.detail, profile.scripts ?? []);
     default:
       return false;
   }
@@ -204,12 +238,6 @@ export function installerMay(call: InstallerCall, profile: InstallerProfile): bo
   }
   if (call.capability === 'process.spawn') {
     return true;
-  }
-  // The one raw binding a package manager's own code is known to ask for
-  // (pnpm 10 does): `util` inspects values and does no I/O. `fs`, `tcp_wrap`,
-  // `spawn_sync` and the rest stay refused, to the installer as to anyone.
-  if (call.capability === 'process.native') {
-    return call.detail === 'process.binding(util)';
   }
   if (call.capability === 'data.egress') {
     const flow = parseFlow(call.detail);
@@ -294,6 +322,7 @@ export function describeApart(
     [count('net.connect', 'net.resolve'), 'its registry'],
     [count('fs.write'), 'the files it unpacked'],
     [count('process.native'), 'its own addons'],
+    [count('process.spawn'), 'your own scripts'],
   ]
     .filter(([calls]) => (calls as number) > 0)
     .map(([calls, what]) => `${String(what)} (${String(calls)})`);

@@ -275,10 +275,11 @@ Options:
   --out <path>           where \`init\` writes the policy (default:
                          dephawk.config.js)
   --force                let \`init\` overwrite an existing policy file
-  --show-installer       with \`guard\`: list the package manager's own calls
+  --show-installer       with \`guard\`, or \`run\` of a package manager (npm
+                         test): list the package manager's own calls
                          (its settings, its registry, the files it unpacks)
                          with the rest, instead of counting them in one line
-  --strict-installer     with \`guard\`: give the package manager nothing for
+  --strict-installer     with the same: give the package manager nothing for
                          being the package manager — its own calls need a grant
                          in your policy like any other package's
 
@@ -416,16 +417,20 @@ export async function run(argv: readonly string[]): Promise<number> {
   const baselineRaw = recordPath ?? replayPath;
   const baselinePath = baselineRaw === undefined ? null : resolve(baselineRaw);
 
-  // `guard`: which package manager this is and where it lives, worked out
-  // before anything runs — so that nothing the install executes has a say in
-  // what counts as the installer, or in which hosts count as its registry.
+  // Which package manager this is and where it lives, worked out before
+  // anything runs — so that nothing the command executes has a say in what
+  // counts as the installer, or in which hosts count as its registry. For
+  // `guard` always; for `run` when the command is one (`dephawk run npm test`
+  // is the first thing anyone types, and npm reading `.npmrc` on the way to
+  // the tests is not a finding). Null for any other command.
   const installer =
-    subcommand === 'guard'
+    subcommand === 'guard' || subcommand === 'run'
       ? installerProfile({
           command,
           env: process.env,
           cwd: process.cwd(),
           home: process.env['HOME'] ?? safeHome(),
+          ownScripts: subcommand === 'run',
           registries: installRegistries(
             process.cwd(),
             process.env,

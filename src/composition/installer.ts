@@ -177,6 +177,31 @@ export interface InstallerInputs {
   readonly home: string;
   /** The registry hosts this install is configured to reach. */
   readonly registries: readonly string[];
+  /**
+   * `run` only: also read the project's own scripts, so that the package
+   * manager starting one of them is not reported as a finding.
+   */
+  readonly ownScripts?: boolean;
+}
+
+/** The scripts of the project's own `package.json`, as they are right now. */
+function projectScripts(cwd: string): string[] {
+  try {
+    const manifest: unknown = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'));
+    const scripts =
+      typeof manifest === 'object' && manifest !== null
+        ? (manifest as { scripts?: unknown }).scripts
+        : undefined;
+    if (typeof scripts !== 'object' || scripts === null) {
+      return [];
+    }
+    return Object.values(scripts).filter(
+      (script): script is string =>
+        typeof script === 'string' && script.trim().length > 0,
+    );
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -216,5 +241,6 @@ export function installerProfile(inputs: InstallerInputs): InstallerProfile | nu
     registries: inputs.registries,
     projects,
     stores: withReal(storesOf(name, inputs.env, inputs.home)),
+    ...(inputs.ownScripts === true ? { scripts: projectScripts(inputs.cwd) } : {}),
   };
 }
