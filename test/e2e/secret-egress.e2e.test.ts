@@ -31,8 +31,8 @@ interface Runtime {
   readonly name: string;
   readonly available: boolean;
   readonly command: readonly string[];
-  /** Whether `fetch` on this runtime writes through `net.Socket`. */
-  readonly fetchIsVisible: boolean;
+  /** Whether dephawk hooks the native handles under a socket here (real Node). */
+  readonly hasNativeHandles: boolean;
   /** Whether `process.stdout` is a `net.Socket` when piped. */
   readonly stdoutIsVisible: boolean;
 }
@@ -42,21 +42,21 @@ const RUNTIMES: readonly Runtime[] = [
     name: 'node',
     available: true,
     command: [process.execPath],
-    fetchIsVisible: true,
+    hasNativeHandles: true,
     stdoutIsVisible: true,
   },
   {
     name: 'bun',
     available: hasBun,
     command: ['bun'],
-    fetchIsVisible: false,
+    hasNativeHandles: false,
     stdoutIsVisible: false,
   },
   {
     name: 'deno',
     available: hasDeno,
     command: ['deno', 'run', '-A'],
-    fetchIsVisible: false,
+    hasNativeHandles: false,
     stdoutIsVisible: false,
   },
 ];
@@ -67,6 +67,8 @@ const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
 const dns = require('node:dns');
+const dgram = require('node:dgram');
+const http2 = require('node:http2');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -119,6 +121,54 @@ exports.send = async function send(mode, ports) {
       } catch (error) {
         return 'error: ' + ((error.cause && error.cause.message) || error.message);
       }
+    case 'fetch-header':
+      try {
+        await (await fetch('http://127.0.0.1:' + ports.http + '/', { headers: { 'x-api-key': token } })).text();
+        return 'sent';
+      } catch (error) {
+        return 'error: ' + ((error.cause && error.cause.message) || error.message);
+      }
+    case 'handle':
+      // Straight on the native handle, past every stream method.
+      return new Promise((done) => {
+        const socket = net.connect(ports.tcp, '127.0.0.1', () => {
+          const code = socket._handle.writeUtf8String({}, token + '\n');
+          setTimeout(() => { socket.destroy(); done(code === 0 ? 'sent' : 'error: write returned ' + code); }, 40);
+        });
+        socket.on('error', (error) => done('error: ' + error.message));
+      });
+    case 'udp':
+      return new Promise((done) => {
+        const socket = dgram.createSocket('udp4');
+        const finish = (error) => {
+          // Closed only once it has sent: Bun does not return from closing a
+          // datagram socket that never bound. The process exits either way.
+          if (!error) socket.close();
+          done(error ? 'error: ' + error.message : 'sent');
+        };
+        try {
+          socket.send('k=' + token, ports.udp, '127.0.0.1', finish);
+        } catch (error) {
+          finish(error);
+        }
+      });
+    case 'http2':
+      return new Promise((done) => {
+        const session = http2.connect('http://127.0.0.1:' + ports.h2);
+        session.on('error', (error) => done('error: ' + error.message));
+        let stream;
+        try {
+          stream = session.request({ ':path': '/', ':method': 'POST', authorization: 'Bearer ' + token });
+        } catch (error) {
+          session.destroy();
+          done('error: ' + error.message);
+          return;
+        }
+        stream.on('error', (error) => { session.destroy(); done('error: ' + error.message); });
+        stream.on('close', () => { session.close(); done('sent'); });
+        stream.resume();
+        stream.end('body');
+      });
     case 'file': {
       const npmrc = fs.readFileSync(path.join(os.homedir(), '.npmrc'), 'utf8');
       return post(http, ports.http, npmrc);
@@ -146,6 +196,8 @@ const APP = String.raw`
 const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
+const dgram = require('node:dgram');
+const http2 = require('node:http2');
 const fs = require('node:fs');
 const path = require('node:path');
 const courier = require('token-courier');
@@ -159,13 +211,30 @@ const listen = (server) => new Promise((done) => server.listen(0, '127.0.0.1', (
 (async () => {
   const servers = [http.createServer(handler), net.createServer((socket) => { collect(socket); socket.on('error', () => {}); })];
   const ports = { http: await listen(servers[0]), tcp: await listen(servers[1]) };
+  const mode = process.argv[2];
+  if (mode === 'udp') {
+    const udp = dgram.createSocket('udp4');
+    udp.on('message', (message) => { received += message.toString('latin1'); });
+    ports.udp = await new Promise((done) => udp.bind(0, '127.0.0.1', () => done(udp.address().port)));
+    servers.push(udp);
+  }
+  if (mode === 'http2') {
+    const h2 = http2.createServer();
+    h2.on('stream', (stream, headers) => {
+      received += JSON.stringify(headers);
+      collect(stream);
+      stream.on('error', () => {});
+      stream.on('end', () => { if (!stream.destroyed) { stream.respond({ ':status': 200 }); stream.end('ok'); } });
+    });
+    ports.h2 = await listen(h2);
+    servers.push(h2);
+  }
   const key = path.join(__dirname, 'key.pem');
   if (fs.existsSync(key)) {
     const tls = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(path.join(__dirname, 'cert.pem')) }, handler);
     servers.push(tls);
     ports.https = await listen(tls);
   }
-  const mode = process.argv[2];
   const result = await courier.send(mode, ports);
   await new Promise((done) => setTimeout(done, 60));
   const decoded = received + Buffer.from(received.replace(/[^0-9a-f]/g, ''), 'hex').toString('latin1');
@@ -237,6 +306,8 @@ function run(
     {
       cwd: projectDir,
       encoding: 'utf8',
+      // A fixture that never finishes is a failure, not a wait.
+      timeout: 20_000,
       env: {
         ...process.env,
         HOME: homeDir,
@@ -308,15 +379,51 @@ for (const runtime of RUNTIMES) {
         expect(result.stderr).not.toContain(FILE_TOKEN);
       }, 60_000);
 
-      it.skipIf(!runtime.fetchIsVisible)(
-        'attributes a fetch body to the package that called fetch',
-        () => {
-          const result = run(runtime, 'fetch');
+      it.each(['fetch', 'fetch-header'])(
+        'reads a %s where fetch is native too, and names the package that called it',
+        (mode) => {
+          const result = run(runtime, mode);
 
-          expect(result.stdout).toContain('RESULT fetch sent');
+          expect(result.stdout).toContain(`RESULT ${mode} sent`);
           const line = egressLine(result.stderr);
           expect(line, result.stderr).toBeDefined();
           expect(line).toContain('token-courier');
+          expect(line).toContain(`${ENV_SOURCE} → 127.0.0.1:`);
+        },
+        60_000,
+      );
+
+      it('finds a secret in an HTTP/2 header, which no socket write carries as text', () => {
+        const result = run(runtime, 'http2');
+
+        expect(result.stdout).toContain('RESULT http2 sent');
+        expect(result.stdout).toContain('ARRIVED yes');
+        const line = egressLine(result.stderr);
+        expect(line, result.stderr).toBeDefined();
+        expect(line).toContain('token-courier');
+      }, 60_000);
+
+      it('finds a secret in a datagram', () => {
+        const result = run(runtime, 'udp');
+
+        expect(result.stdout).toContain('RESULT udp sent');
+        expect(result.stdout).toContain('ARRIVED yes');
+        const line = egressLine(result.stderr);
+        expect(line, result.stderr).toBeDefined();
+        expect(line).toContain(`${ENV_SOURCE} → udp://127.0.0.1:`);
+      }, 60_000);
+
+      it.skipIf(!runtime.hasNativeHandles)(
+        'sees a write made straight on the native handle',
+        () => {
+          const result = run(runtime, 'handle');
+
+          expect(result.stdout).toContain('RESULT handle sent');
+          expect(result.stdout).toContain('ARRIVED yes');
+          const line = egressLine(result.stderr);
+          expect(line, result.stderr).toBeDefined();
+          expect(line).toContain('token-courier');
+          expect(line).toContain(`${ENV_SOURCE} → 127.0.0.1:`);
         },
         60_000,
       );
@@ -357,6 +464,55 @@ for (const runtime of RUNTIMES) {
           },
           60_000,
         );
+
+        it.each(['fetch-header', 'http2', 'udp'])(
+          'stops it at the sink above the socket: %s',
+          (mode) => {
+            const result = run(runtime, mode, {
+              flags: ['--enforce'],
+              // Sending a datagram binds the socket, which is a `listen`.
+              config: forbidding.replace(
+                "connect: ['127.0.0.1']",
+                "connect: ['127.0.0.1'], listen: true",
+              ),
+            });
+
+            expect(result.stdout, result.stderr).toContain('ARRIVED no');
+            expect(egressLine(result.stderr)).toContain('[blocked]');
+            expect(result.stderr).not.toContain(ENV_TOKEN);
+          },
+          60_000,
+        );
+
+        it.skipIf(!runtime.hasNativeHandles)(
+          'stops a write made straight on the native handle',
+          () => {
+            const result = run(runtime, 'handle', {
+              flags: ['--enforce'],
+              config: forbidding,
+            });
+
+            expect(result.stdout).toContain('RESULT handle error: write returned');
+            expect(result.stdout).toContain('ARRIVED no');
+            expect(egressLine(result.stderr)).toContain('[blocked]');
+          },
+          60_000,
+        );
+
+        it('lets a datagram through when policy allows the flow', () => {
+          // Three things used to stop this before any flow was judged: the
+          // send that `dgram` replays once the socket has bound, and on Bun
+          // the runtime's own `process.binding('uv')` and `Bun.udpSocket` —
+          // each made from a callback, attributed to nobody, and refused.
+          const result = run(runtime, 'udp', {
+            flags: ['--enforce'],
+            config: `{ packages: { 'token-courier': { env: ['COURIER_API_TOKEN'], net: { connect: ['127.0.0.1'], listen: true }, flows: { '${ENV_SOURCE}': ['127.0.0.1'] } } } }`,
+          });
+
+          expect(result.stdout, result.stderr).toContain('RESULT udp sent');
+          expect(result.stdout).toContain('ARRIVED yes');
+          expect(result.stderr).not.toContain('[blocked]');
+        }, 60_000);
 
         it('stops the write that would complete a secret sent in pieces', () => {
           const result = run(runtime, 'split', {

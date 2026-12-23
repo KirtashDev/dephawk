@@ -10,7 +10,9 @@ layer builds on with a way to measure what each one costs
 ([`docs/adr/0008`](docs/adr/0008-interceptor-surfaces-and-teardown.md)), and
 the first thing built on it — dephawk now reads what is being sent, and says
 which secret left and where it went
-([`docs/adr/0009`](docs/adr/0009-secret-fingerprints-and-flows.md)).
+([`docs/adr/0009`](docs/adr/0009-secret-fingerprints-and-flows.md)), from the
+native handle under a socket up to HTTP/2, `fetch` and `WebSocket`
+([`docs/adr/0010`](docs/adr/0010-sinks-below-and-above-the-socket.md)).
 
 ### Security
 
@@ -28,6 +30,26 @@ which secret left and where it went
 
 ### Added
 
+- **The scan sits at the native handle, on Node.** `socket._handle` is
+  reachable from JavaScript, and a write made on it passes no stream method;
+  and a `Buffer` queued before a socket connects can be rewritten between a
+  stream-level scan and the send. So on Node the data is read at
+  `LibuvStreamWrap`, `TLSWrap` and `UDP` themselves — the last point JavaScript
+  sees it. A handle is named by what dephawk saw it connected to and by what
+  native code reports, not by anything the socket says about itself: a
+  connected socket cannot be passed off as standard output. (Both gaps were
+  found in this release's own first version of the scan, before it shipped.)
+- **Secrets in HTTP/2, `fetch`, `WebSocket` and datagrams.** HTTP/2 compresses
+  its headers and a WebSocket masks its frames, so neither is readable at the
+  socket; on Bun and Deno `fetch` and `WebSocket` never reach a JavaScript
+  socket at all. Each now has its own sink: HTTP/2 request headers and bodies,
+  a `fetch`'s URL, headers and text or byte body, a WebSocket's URL, headers
+  and every `send()`, and every UDP datagram. A native `WebSocket` is also a
+  `net.connect` event now, which on Bun and Deno it never was.
+- **`dns-bypass`**, a named technique for a dependency that speaks to a resolver
+  directly — DNS over HTTPS (a known resolver, or a `/dns-query` path), DNS over
+  TLS, or plain DNS to port 53 on a socket of its own. Names looked up that way
+  never appear as lookups, which is what a DNS tunnel wants.
 - **`data.egress` — a secret seen leaving the process.** Until now a package
   allowed to read `NPM_TOKEN` and allowed to reach two hosts could send the
   token to either, and the nearest thing to a warning was "read a secret, then
@@ -68,6 +90,17 @@ which secret left and where it went
   monitored, on every runtime on PATH. See
   [`docs/benchmarks.md`](docs/benchmarks.md).
 
+### Fixed
+
+- **A UDP client was refused under `--enforce`, attributed to nobody.** `dgram`
+  replays a `send` made before the socket was bound, from its own callback; the
+  replay had no caller on the stack and was held to the default policy. It is
+  now attributed to whoever made the first call.
+- **On Bun, binding a UDP socket was refused under `--enforce`.** Bun's `dgram`
+  binds through `Bun.udpSocket` and asks for `process.binding('uv')`, both from
+  its own built-ins and both read as nobody's. The first is now attributed to
+  the `bind` that caused it; the second is recognised as the runtime's own.
+
 ### Changed
 
 - **An outbound write is scanned, at about half a nanosecond per byte.** See
@@ -91,12 +124,13 @@ which secret left and where it went
 What `data.egress` does not see, so that its silence is not read as an
 all-clear: a secret transformed in any way not listed above (XOR, a custom
 alphabet, compression, encryption, double encoding); pieces shorter than 15
-bytes interleaved with other data or spread over several connections; HTTP/2,
-UDP, and Bun's and Deno's native `fetch`, `WebSocket` and standard output; a
-write made straight on a socket's internal handle; a secret handed to a child
-process or written to a file; anything native code
-sends. The older "read a secret, then reached the network" finding stays for
-those.
+bytes interleaved with other data or spread over several connections; a buffer
+rewritten after the kernel was handed it; a `fetch` body that is a stream, a
+`Blob` or a `FormData` on Bun and Deno; WebSocket libraries that mask their own
+frames (`ws`); Bun's and Deno's native sockets and standard output, where there
+is no native handle to hook and a destination can be forged; a secret handed
+to a child process or written to a file; anything native code sends. The older
+"read a secret, then reached the network" finding stays for those.
 
 ## [0.15.0] — 2026-11-22
 

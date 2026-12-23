@@ -10,6 +10,7 @@ import {
   isCloudMetadataHost,
   isDeadDropHost,
   isDetachedProcess,
+  isDnsBypass,
   isEditorHookPath,
   isInternalTarget,
   isGitHookPath,
@@ -923,5 +924,43 @@ describe('secret-egress', () => {
 
   it('is not a detail that is not a flow', () => {
     expect(isSecretEgress('webhook.site:443', 'dependency')).toBe(false);
+  });
+});
+
+describe('dns-bypass', () => {
+  it.each([
+    'https://dns.google/resolve?name=x.evil.example',
+    'https://cloudflare-dns.com/dns-query?dns=AAAB',
+    'https://abc123.dns.nextdns.io/',
+    'https://resolver.internal.example/dns-query',
+    '1.1.1.1:443',
+    'https://8.8.8.8/resolve?name=x',
+    'dns.quad9.net:853',
+    '203.0.113.9:853',
+    'udp://203.0.113.9:53',
+    '10.0.0.2:53',
+  ])('names a resolver spoken to directly: %s', (detail) => {
+    expect(isDnsBypass(detail)).toBe(true);
+    expect(detectTechnique('net.connect', detail)).toBe('dns-bypass');
+  });
+
+  it.each([
+    'https://registry.npmjs.org/left-pad',
+    'registry.npmjs.org:443',
+    'https://api.example/v1/dns-query-builder',
+    'https://docs.example/guides/dns-query/',
+    '127.0.0.53:53',
+    'udp://127.0.0.1:53',
+    'localhost:853',
+    '8.8.8.8:8080',
+    'udp://203.0.113.9:5353',
+  ])('says nothing about %s', (detail) => {
+    expect(isDnsBypass(detail)).toBe(false);
+  });
+
+  it('is not the user’s own code choosing its resolver', () => {
+    expect(
+      detectTechnique('net.connect', 'https://dns.google/resolve', 'application'),
+    ).toBeNull();
   });
 });

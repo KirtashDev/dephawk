@@ -354,7 +354,7 @@ this for you.)
 | `process.memory` | `v8.writeHeapSnapshot`/`getHeapSnapshot` and `process.report.getReport` — dumping every in-memory secret and env var at once                                                                                                       |
 | `env.read`       | a dependency reading `NPM_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `MYSQL_PWD`, a `DATABASE_URL` password, … — including `console.log(process.env)` whole-env dumps                                                                        |
 | `os.info`        | `os.userInfo`/`networkInterfaces`/`hostname` host profiling                                                                                                                                                                        |
-| `data.egress`    | **a secret seen in what is being sent** — `env:NPM_TOKEN → evil.example:443` — over any socket, TLS stream, pipe or DNS name, plain or base64/base32/hex/percent-encoded                                                           |
+| `data.egress`    | **a secret seen in what is being sent** — `env:NPM_TOKEN → evil.example:443` — over any socket, TLS stream, datagram, HTTP/2 stream, `fetch`, `WebSocket`, pipe or DNS name, plain or base64/base32/hex/percent-encoded            |
 
 Each event is **attributed to the specific package** that triggered it, so you
 know exactly who's misbehaving.
@@ -598,13 +598,15 @@ policy layer_, not an unbreakable sandbox:
   secret sent as it is, or in base64, base32, hex or percent-encoding. One line
   of XOR, a custom alphabet, compression, encryption or double encoding defeats
   it, and so do pieces shorter than 15 bytes interleaved with other data or
-  spread over several connections. It reads what Node writes to a stream: not
-  HTTP/2, not UDP, not Bun's or Deno's native `fetch`, `WebSocket` or standard
-  output, not a write made straight on a socket's internal handle, and not a
-  secret handed to a child process or written to a file. It
-  knows only the secrets it saw arrive — the environment and credentials files —
-  not one typed at a prompt or fetched from a vault. When it reports a flow it
-  is right; when it is silent, the older "read a secret, then reached the
+  spread over several connections. On Node it reads at the native handle under
+  every socket, and above it for HTTP/2, `fetch` and `WebSocket`; on Bun and
+  Deno there is no handle to hook, so it reads at the stream, and a `fetch`
+  body that is a stream or a `Blob` is not read at all. A WebSocket library
+  that masks its own frames (`ws`) is noise by the time it reaches a socket. A
+  secret handed to a child process or written to a file is not a flow. And it
+  knows only the secrets it saw arrive — the environment and credentials files
+  — not one typed at a prompt or fetched from a vault. When it reports a flow
+  it is right; when it is silent, the older "read a secret, then reached the
   network" finding is still there, and is all there is.
 - HTTP resolves and connects internally, so one request may surface both a
   `net.resolve` and a `net.connect`; identical rows collapse in the report.

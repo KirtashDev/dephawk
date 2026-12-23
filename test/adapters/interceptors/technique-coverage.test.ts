@@ -91,6 +91,10 @@ const FIXTURES: Record<Technique, Fixture> = {
     capability: 'net.connect',
     exercise: () => ['https://evil.workers.dev/c2'],
   },
+  'dns-bypass': {
+    capability: 'net.connect',
+    exercise: () => ['https://cloudflare-dns.com/dns-query?dns=AAAB'],
+  },
   'local-service-pivot': {
     capability: 'net.connect',
     exercise: () => ['127.0.0.1:6379'],

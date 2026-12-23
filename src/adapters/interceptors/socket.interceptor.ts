@@ -10,7 +10,9 @@ import {
   type RecordFn,
   loadBuiltin,
 } from './support.js';
-import { noteSocket } from './taint.js';
+import { runWithCauses } from '../attribution/scheduling-context.js';
+import { inspectDatagram } from './egress.interceptor.js';
+import { noteDatagramSender, noteHandle, noteSocket } from './taint.js';
 
 const net = loadBuiltin('node:net');
 const dgram = loadBuiltin('node:dgram');
@@ -76,7 +78,15 @@ export class SocketInterceptor implements CapabilityInterceptor {
         function (this: unknown, ...args: unknown[]): unknown {
           const detail = describe(args);
           const rawStack = captureStack();
-          const decision = record({ capability: 'net.connect', detail, rawStack });
+          // A datagram sent on a socket that is not bound yet is queued, and
+          // `dgram` calls `send` again — from its own bind callback, with
+          // nobody on the stack — once it is. That second call is the first
+          // one arriving late; it is offered the first one's stack.
+          const earlier =
+            key === 'send' ? earlierSend(this, detail, rawStack) : undefined;
+          const decision = runWithCauses(earlier === undefined ? [] : [earlier], () =>
+            record({ capability: 'net.connect', detail, rawStack }),
+          );
           if (!decision.allow) {
             throw blockedError(`socket connection to ${detail}`, decision.reason);
           }
@@ -86,13 +96,97 @@ export class SocketInterceptor implements CapabilityInterceptor {
             noteSocket(this, detail, rawStack);
             guardResolver(args, detail, record);
           }
-          return (original as (...a: unknown[]) => unknown).apply(this, args);
+          if (key === 'send') {
+            const sender = earlier ?? rawStack;
+            noteDatagramSender(datagramHandle(this), sender);
+            const refusal = inspectDatagram(
+              this as object,
+              args[0],
+              detail,
+              sender,
+              record,
+            );
+            if (refusal !== null) {
+              // Reported the way `dgram` reports any send that failed: to the
+              // callback when there is one.
+              const callback = args[args.length - 1];
+              if (typeof callback === 'function') {
+                queueMicrotask(() => (callback as (error: Error) => void)(refusal));
+                return undefined;
+              }
+              throw refusal;
+            }
+          }
+          // What the call does on its way through — resolving its target, the
+          // native send — is done for whoever asked for this send.
+          const result = runWithCauses(key === 'send' ? [earlier ?? rawStack] : [], () =>
+            (original as (...a: unknown[]) => unknown).apply(this, args),
+          );
+          if (watchResolved) {
+            // `connect` has just created the native handle. Named now, before
+            // the caller has it back, and by what dephawk saw — not by
+            // anything the socket can later be made to say about itself.
+            try {
+              noteHandle((this as { _handle?: unknown })._handle, detail, rawStack);
+            } catch {
+              /* a socket whose `_handle` is a throwing accessor */
+            }
+          }
+          return result;
         },
     );
     if (restore) {
       restores.push(restore);
     }
   }
+}
+
+/**
+ * The native handle under a `dgram` socket. Node keeps it in a state object
+ * behind a private symbol; there is no public way to reach it.
+ */
+function datagramHandle(socket: unknown): object | undefined {
+  if (typeof socket !== 'object' || socket === null) {
+    return undefined;
+  }
+  try {
+    for (const symbol of Object.getOwnPropertySymbols(socket)) {
+      const state: unknown = (socket as Record<symbol, unknown>)[symbol];
+      if (typeof state === 'object' && state !== null) {
+        const handle = (state as { handle?: unknown }).handle;
+        if (typeof handle === 'object' && handle !== null) {
+          return handle;
+        }
+      }
+    }
+  } catch {
+    /* an exotic socket: its sends are attributed by the live stack alone */
+  }
+  return undefined;
+}
+
+/** Per datagram socket: where it has sent, and the stack of the first send there. */
+const sends = new WeakMap<object, Map<string, string>>();
+const MAX_SEND_TARGETS = 64;
+
+/**
+ * The stack of the first `send` to `detail` on this socket, if this is not it.
+ * Remembers this one otherwise.
+ */
+function earlierSend(socket: unknown, detail: string, stack: string): string | undefined {
+  if (typeof socket !== 'object' || socket === null) {
+    return undefined;
+  }
+  let targets = sends.get(socket);
+  if (targets === undefined) {
+    targets = new Map();
+    sends.set(socket, targets);
+  }
+  const earlier = targets.get(detail);
+  if (earlier === undefined && targets.size < MAX_SEND_TARGETS) {
+    targets.set(detail, stack);
+  }
+  return earlier;
 }
 
 /**
