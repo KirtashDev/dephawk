@@ -5,6 +5,7 @@ import {
   attempt,
   available,
   createProject,
+  loaderHooks,
   type Outcome,
   type Project,
 } from './harness.js';
@@ -16,6 +17,14 @@ import {
 // RED_TEAM_MATRIX=<path> also writes the results as a Markdown table.
 const RUNTIMES: readonly Runtime[] = ['node', 'bun', 'deno'];
 const present = new Map(RUNTIMES.map((runtime) => [runtime, available(runtime)]));
+const hooks = new Map(
+  RUNTIMES.map((runtime) => [
+    runtime,
+    present.get(runtime) === true && loaderHooks(runtime),
+  ]),
+);
+const NO_LOADER_HOOKS =
+  'no loader hooks dephawk can use here (Node before 24, Bun), so an ES `import` of a built-in is handed the real one';
 const results = new Map<string, Outcome | string>();
 
 let project: Project;
@@ -57,7 +66,11 @@ for (const runtime of RUNTIMES) {
   describe.skipIf(present.get(runtime) !== true)(`red team: ${runtime}`, () => {
     for (const entry of CASES) {
       const reason = entry.skip?.[runtime];
-      const gap = entry.gap?.[runtime];
+      const gap =
+        entry.gap?.[runtime] ??
+        (entry.needsLoaderHooks === true && hooks.get(runtime) !== true
+          ? NO_LOADER_HOOKS
+          : undefined);
       if (reason !== undefined) {
         results.set(`${entry.id}/${runtime}`, `n/a — ${reason}`);
       }

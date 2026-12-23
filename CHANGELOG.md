@@ -5,6 +5,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Grants that cannot be borrowed: `authority: 'chain'` and `via`.** A policy
+  that lets `execa` spawn used to let every dependency that calls `execa`
+  spawn — the stack names the nearest package, and that one holds the grant.
+  Attribution now reports every other dependency on the stack, and the policy
+  engine asks each of them too. Under `authority: 'chain'` a call is refused
+  when one of them would have been refused on its own, unless the grant names
+  it in `via` or it holds the same right. The report shows who reached through
+  whom (`execa ← left-pad`). Without `authority`, nothing is refused for this
+  and no run changes severity: the row carries the `←`, and that is all
+  ([`docs/adr/0014`](docs/adr/0014-whose-permission-a-call-needs.md)).
+- **A built-in remembers which package it was handed to.** A dependency that
+  `require`s `fs`, `child_process`, `net`, `http` or one of eight others is
+  given its own copy. Handing one of its functions to another package to call —
+  `granted.on('tick', fs.rmSync)`, which leaves no frame of the package that
+  wrote it — makes that package a party to the call, asked like the rest.
+  Covers `require`, `Module._load`, `process.getBuiltinModule`, a property
+  descriptor, `fs.promises`, and on Node 24+ and Deno an ES `import`.
+- **`dephawk init` drafts `authority: 'chain'`**, and beside each grant the
+  packages that reached it during the run, as `via`.
+- **Red-team family `authority`**: twelve ways of spending another package's
+  permission, on three runtimes. Two declared gaps: a granted package's own
+  function scheduled by reference (every runtime), and a built-in taken by
+  `import` where dephawk has no loader hooks it can use (Node 20, Node 22,
+  Bun).
+
+### Changed
+
+- **An unattributed call says whose copy of the built-in was called** —
+  `(unattributed · handed to some-package)` — on every runtime. It replaces
+  `began in …` when both are known: it is the better lead, and it does not
+  need Node 24's async context.
+- **On Deno, a dependency's named `import` of `node:fs`** (and the eleven other
+  modules above) is now the patched function. That was a declared gap.
+- A dependency's `require` of one of those built-ins costs about 12 µs more,
+  once per module: the stack is read to see who is asking.
+
 ## [0.16.0] — 2026-12-23
 
 The next interceptor generation. A contract every layer builds on, with a way

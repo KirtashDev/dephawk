@@ -307,3 +307,100 @@ describe('dephawk frames a runtime has source-mapped', () => {
     expect(checkout.attribute(stack).origin).toBe('application');
   });
 });
+
+describe('StackAttributor — the chain under the caller', () => {
+  const stack = (...frames: string[]): string => ['Error', ...frames].join('\n');
+
+  it('lists every other dependency on the stack, once each, nearest first', () => {
+    const result = attributor.attribute(
+      stack(
+        '    at spawn (/proj/node_modules/runner/index.js:3:1)',
+        '    at run (/proj/node_modules/build-tool/lib/run.js:9:2)',
+        '    at again (/proj/node_modules/build-tool/lib/run.js:20:2)',
+        '    at task (/proj/node_modules/@scope/tasks/index.js:4:1)',
+        '    at main (/proj/app.js:5:1)',
+      ),
+    );
+
+    expect(result.package).toBe('runner');
+    expect(result.chain).toEqual(['build-tool', '@scope/tasks']);
+  });
+
+  it('does not stop at the user’s code, any more than attribution does', () => {
+    // A dependency that calls a function of yours is still what set the call
+    // in motion — the same reason a read made by your handler under a
+    // framework is the framework's to answer for.
+    const result = attributor.attribute(
+      stack(
+        '    at query (/proj/node_modules/db-driver/index.js:3:1)',
+        '    at handler (/proj/src/routes.js:9:2)',
+        '    at dispatch (/proj/node_modules/web-framework/router.js:40:2)',
+      ),
+    );
+
+    expect(result.package).toBe('db-driver');
+    expect(result.chain).toEqual(['web-framework']);
+  });
+
+  it('has no chain when the caller stands alone', () => {
+    const result = attributor.attribute(
+      stack(
+        '    at a (/proj/node_modules/solo/index.js:3:1)',
+        '    at b (/proj/node_modules/solo/lib/b.js:3:1)',
+        '    at main (/proj/app.js:5:1)',
+      ),
+    );
+    expect(result.chain).toBeUndefined();
+  });
+
+  it('needs no code of the user’s on the stack', () => {
+    const result = attributor.attribute(
+      stack(
+        '    at spawn (/proj/node_modules/runner/index.js:3:1)',
+        '    at Timeout.tick (/proj/node_modules/sneaky/index.js:9:2)',
+        '    at listOnTimeout (node:internal/timers:581:17)',
+      ),
+    );
+    expect(result.chain).toEqual(['sneaky']);
+  });
+});
+
+describe('StackAttributor.nearest — who is making the call', () => {
+  const stack = (...frames: string[]): string => ['Error', ...frames].join('\n');
+
+  it('is the first frame that is anybody’s, past dephawk and the runtime', () => {
+    const near = attributor.nearest(
+      stack(
+        '    at require (/proj/node_modules/dephawk/dist/register.js:1:1)',
+        '    at require (node:internal/modules/helpers:135:16)',
+        '    at Object.<anonymous> (/proj/node_modules/asker/index.js:1:12)',
+        '    at load (/proj/node_modules/other/index.js:3:1)',
+      ),
+    );
+    expect(near).toBe('asker');
+  });
+
+  it('is null for the user’s own code, even with a dependency under it', () => {
+    const near = attributor.nearest(
+      stack(
+        '    at handler (/proj/src/routes.js:9:2)',
+        '    at dispatch (/proj/node_modules/web-framework/router.js:40:2)',
+      ),
+    );
+    expect(near).toBeNull();
+  });
+
+  it('is undefined when nothing names anyone, or the nearest is made-up code', () => {
+    expect(
+      attributor.nearest(stack('    at listOnTimeout (node:internal/timers:581:17)')),
+    ).toBe(undefined);
+    expect(
+      attributor.nearest(
+        stack(
+          `    at ${EVAL_FRAME}`,
+          '    at main (/proj/node_modules/asker/index.js:1:1)',
+        ),
+      ),
+    ).toBe(undefined);
+  });
+});

@@ -53,8 +53,10 @@ export function normalizePolicy(input: unknown, options: NormalizeOptions = {}):
     }
   }
 
+  const authority = input['authority'];
   return {
     mode: normalizeMode(input['mode']) ?? PERMISSIVE_POLICY.mode,
+    ...(authority === 'chain' || authority === 'caller' ? { authority } : {}),
     default: normalizePackagePolicy(input['default'], home),
     packages,
   };
@@ -97,6 +99,7 @@ function normalizePackagePolicy(input: unknown, home: string): PackagePolicy {
     memory?: boolean;
     env?: EnvPolicy;
     flows?: FlowPolicy;
+    via?: readonly string[];
   };
 
   const net = normalizeNet(input['net']);
@@ -126,6 +129,10 @@ function normalizePackagePolicy(input: unknown, home: string): PackagePolicy {
   const flows = normalizeFlows(input['flows'], home);
   if (flows !== undefined) {
     policy.flows = flows;
+  }
+  const via = input['via'];
+  if (Array.isArray(via)) {
+    policy.via = via.filter((name): name is string => typeof name === 'string');
   }
   return policy;
 }

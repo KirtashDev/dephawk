@@ -319,3 +319,70 @@ describe('Monitor.report', () => {
     expect(monitor.snapshot()).toHaveLength(1);
   });
 });
+
+describe('Monitor.record — everyone involved in a call', () => {
+  function wired(attribution: {
+    package: string | null;
+    origin: 'dependency' | 'application' | 'unknown';
+    chain?: readonly string[];
+    handle?: string;
+  }): { monitor: Monitor; sink: FakeSink; engine: StubPolicyEngine } {
+    const sink = new FakeSink();
+    const engine = new StubPolicyEngine((request) => ({
+      allowed: true,
+      sensitive: false,
+      ...(request.others === undefined ? {} : { borrowedBy: [request.others[0]!] }),
+    }));
+    const monitor = new Monitor({
+      policyEngine: engine,
+      sink,
+      attributor: new FakeAttributor({ frames: [], ...attribution }),
+      clock: new FakeClock(1),
+      mode: 'enforce',
+      interceptors: [],
+      reporters: [],
+    });
+    return { monitor, sink, engine };
+  }
+
+  it('asks the engine about the chain and the handle’s owner together', () => {
+    const { monitor, sink, engine } = wired({
+      package: 'runner',
+      origin: 'dependency',
+      chain: ['build-tool'],
+      handle: 'sneaky',
+    });
+    monitor.record(call);
+
+    expect(engine.seen[0]?.others).toEqual(['build-tool', 'sneaky']);
+    expect(sink.events[0]?.via).toEqual(['build-tool', 'sneaky']);
+    expect(sink.events[0]?.borrowedBy).toEqual(['build-tool']);
+  });
+
+  it('does not list a package twice, or the caller as its own company', () => {
+    const twice = wired({
+      package: 'runner',
+      origin: 'dependency',
+      chain: ['sneaky'],
+      handle: 'sneaky',
+    });
+    twice.monitor.record(call);
+    expect(twice.engine.seen[0]?.others).toEqual(['sneaky']);
+
+    const own = wired({ package: 'runner', origin: 'dependency', handle: 'runner' });
+    own.monitor.record(call);
+    expect(own.engine.seen[0]?.others).toBeUndefined();
+    expect(own.sink.events[0]?.via).toBeUndefined();
+  });
+
+  it('records the handle as a lead only when nobody could be named', () => {
+    const named = wired({ package: 'runner', origin: 'dependency', handle: 'sneaky' });
+    named.monitor.record(call);
+    expect(named.sink.events[0]?.handle).toBeUndefined();
+
+    const nobody = wired({ package: null, origin: 'unknown', handle: 'sneaky' });
+    nobody.monitor.record(call);
+    expect(nobody.sink.events[0]?.handle).toBe('sneaky');
+    expect(nobody.engine.seen[0]?.others).toEqual(['sneaky']);
+  });
+});

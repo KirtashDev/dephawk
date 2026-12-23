@@ -29,6 +29,21 @@ export interface DhEvent {
    * came out of. A lead, never an attribution.
    */
   readonly initiator?: string;
+  /**
+   * The other dependencies involved in the call: the rest of those on the
+   * stack, and the package whose import produced the function.
+   */
+  readonly via?: readonly string[];
+  /**
+   * Those of {@link via} that would themselves have been refused, and reached
+   * this through {@link package}. Under `authority: 'chain'` that refused it.
+   */
+  readonly borrowedBy?: readonly string[];
+  /**
+   * For an unattributed call: the package whose import produced the function
+   * that was called. A lead, like {@link initiator}.
+   */
+  readonly handle?: string;
   /** Epoch milliseconds from the injected clock. */
   readonly timestamp: number;
 }
@@ -44,6 +59,9 @@ export interface CreateEventInput {
   readonly blocked: boolean;
   readonly reason?: string | undefined;
   readonly initiator?: string | undefined;
+  readonly via?: readonly string[] | undefined;
+  readonly borrowedBy?: readonly string[] | undefined;
+  readonly handle?: string | undefined;
   readonly timestamp: number;
 }
 
@@ -72,6 +90,13 @@ export function createEvent(input: CreateEventInput): DhEvent {
     ...base,
     ...(input.reason === undefined ? {} : { reason: clean(input.reason) }),
     ...(input.initiator === undefined ? {} : { initiator: input.initiator }),
+    ...(input.via === undefined || input.via.length === 0
+      ? {}
+      : { via: Object.freeze([...input.via]) }),
+    ...(input.borrowedBy === undefined
+      ? {}
+      : { borrowedBy: Object.freeze([...input.borrowedBy]) }),
+    ...(input.handle === undefined ? {} : { handle: input.handle }),
   };
   return Object.freeze(event);
 }

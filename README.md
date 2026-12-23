@@ -466,6 +466,10 @@ Calls dephawk could not attribute to a package are reported but never granted �
 the only place to put them is the default bucket, which would weaken it for
 everything at once.
 
+The draft sets `authority: 'chain'`, and beside each grant writes the packages
+that reached it during the run as `via`. Those names deserve the same reading
+as the grants: each is a package allowed to spend that permission.
+
 Paths under your home directory are written as `~/...`, so the file works on
 someone else's machine and in CI.
 
@@ -478,12 +482,14 @@ Allow only what a package legitimately needs. dephawk looks for
 // dephawk.config.js
 export default {
   mode: 'observe', // or 'enforce'
+  authority: 'chain', // a grant is for the package it is written under
 
   // applied to any package not listed below
   default: { net: { connect: [] }, spawn: false, env: false },
 
   packages: {
-    'image-optimizer': { spawn: true }, // it genuinely shells out
+    // it genuinely shells out — for itself, and for the build tool that calls it
+    'image-optimizer': { spawn: true, via: ['build-tool'] },
     '@sentry/node': { net: { connect: ['*.sentry.io'] }, env: ['SENTRY_DSN'] },
     bcrypt: { native: true }, // legitimately loads a native addon
     'publish-helper': {
@@ -528,6 +534,35 @@ export default {
   provided the secret is one it may read — so a package with no `flows` entry
   is never looser than its `net` and `env` rules, and listing one makes it
   tighter.
+
+- `via` — the packages that may reach this package's grants by calling it. See
+  below.
+
+### A grant is for one package
+
+A policy that lets `execa` spawn would otherwise let every dependency that
+calls `execa` spawn — the stack names `execa`, and `execa` may. With
+`authority: 'chain'`, everyone involved in a call is asked, not just the
+package nearest to it:
+
+- every other dependency on the stack, and
+- the package a built-in was handed to, when it is called by somebody else
+  (`require('granted').on('tick', require('fs').rmSync)` leaves no frame of
+  the package that wrote it — the function itself carries whose it is).
+
+A call is refused when one of them would have been refused on its own, unless
+the grant names it in `via` or it holds the same right itself. The report shows
+who reached through whom: `execa ← left-pad`.
+
+Without `authority` (or with `'caller'`) nothing is refused for this and no
+run gets louder — the same rows carry the `←`, and that is all. `dephawk init`
+drafts `authority: 'chain'` and writes the `via` it observed.
+
+What this does not follow: a granted package's _own_ function handed to a timer
+or a promise by reference (`Promise.resolve(cmd).then(execa)`), and, on Node 20,
+Node 22 and Bun, a built-in taken with an ES `import` rather than `require`.
+Both are in [the red-team suite](docs/red-team.md) as declared gaps;
+[ADR 0014](docs/adr/0014-whose-permission-a-call-needs.md) says why.
 
 The `default` bucket applies to any package not listed **and** to calls dephawk
 cannot attribute to anyone — so a deny-by-default `default` is what makes
@@ -668,7 +703,7 @@ runtime supply-chain monitor](docs/attacking-dephawk.md)** is the write-up of
 attacking dephawk with its own threat model in hand — a one-line attribution
 bypass, a writable audit log, and monitoring that could simply be declined.
 That habit is now a test suite: **[the red-team matrix](docs/red-team.md)** is
-53 ways around dephawk, each run inside a dependency under `--enforce` on Node,
+65 ways around dephawk, each run inside a dependency under `--enforce` on Node,
 Bun and Deno in CI, with the gaps that remain declared rather than omitted
 (`npm run red-team`).
 
@@ -706,8 +741,10 @@ whichever frame survived. Deno’s own `Deno.*` APIs (`Deno.readTextFile`,
 guard for those.
 
 On Deno three things are structurally out of reach: an ES module’s _named_
-import of a `node:` built-in (it binds to Deno’s own function, not the object
-dephawk patches), `deno` child processes, and workers. Use Deno’s permission
+import of a `node:` built-in other than the twelve a capability is reached
+through (it binds to Deno’s own function, not the object dephawk patches —
+`fs`, `child_process`, `net`, `http` and the rest of those twelve are answered
+per package and are covered), `deno` child processes, and workers. Use Deno’s permission
 flags as the boundary there — `dephawk run --harden` adds `--deny-run` and
 `--deny-ffi` — and dephawk for who did what. The
 [red-team matrix](docs/red-team.md) lists every case, per runtime.
@@ -741,6 +778,9 @@ npx dephawk doctor bun      # or: deno
       Deno's own permission systems, derived from what policy grants to nobody
 - [x] A red-team suite in CI (`npm run red-team`) — every known way around,
       per runtime, with declared gaps
+- [x] Grants that cannot be borrowed (`authority: 'chain'`, `via`) — everyone
+      on the stack is asked, and a built-in remembers which package it was
+      handed to
 - [x] Policy bootstrap (`dephawk init`) — draft a policy from an observed run,
       so enforcing does not start with a wall of hand-written denials
 

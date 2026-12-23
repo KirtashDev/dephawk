@@ -47,6 +47,14 @@ export function renderConfig(draft: PolicyDraft): string {
 
   lines.push('export default {');
   lines.push(`  mode: ${quote(draft.policy.mode)},`);
+  if (draft.policy.authority === 'chain') {
+    lines.push('');
+    lines.push('  // A grant is for the package it is written under and for the');
+    lines.push('  // packages its `via` names. Another dependency that reaches for it —');
+    lines.push('  // by calling the package, or by handing it a function to call — is');
+    lines.push("  // refused. `'caller'` reports that instead of refusing it.");
+    lines.push(`  authority: ${quote(draft.policy.authority)},`);
+  }
   lines.push('');
   lines.push('  // Applied to any package not listed below. Deny by default is what');
   lines.push('  // makes the list above mean anything.');
@@ -119,6 +127,9 @@ function renderInline(policy: PackagePolicy): string {
       ([source, destinations]) => `${quote(source)}: ${renderArray(destinations)}`,
     );
     parts.push(flows.length === 0 ? 'flows: {}' : `flows: { ${flows.join(', ')} }`);
+  }
+  if (policy.via !== undefined) {
+    parts.push(`via: ${renderArray(policy.via)}`);
   }
 
   return parts.length === 0 ? '{}' : `{ ${parts.join(', ')} }`;

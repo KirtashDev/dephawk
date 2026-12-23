@@ -1,6 +1,7 @@
 import type { CapabilityInterceptor, Disposable } from '../../application/ports.js';
 import { packageOwningPath } from '../../domain/package-dir.js';
 import { INITIATOR_TRACKING, runLoading } from '../attribution/scheduling-context.js';
+import { issueHandles, setHandlesActive } from './handles.js';
 import {
   blockedError,
   loadBuiltin,
@@ -123,6 +124,13 @@ export class ModuleLoaderInterceptor implements CapabilityInterceptor {
         tracking = false;
       });
     }
+    // Also before the guard, for the same reason: a dependency's `require` of a
+    // built-in answers with that dependency's own copy — see `handles.ts`.
+    issueHandles(Module);
+    setHandlesActive(true);
+    restores.push(() => {
+      setHandlesActive(false);
+    });
     guardAssignment(proto, '_compile', 'Module.prototype._compile', record, restores);
     guardAssignment(Module, '_load', 'Module._load', record, restores);
     guardAssignment(

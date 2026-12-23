@@ -91,11 +91,35 @@ export interface PackagePolicy {
   readonly env?: EnvPolicy;
   /** Where the secrets this package holds may be sent. See {@link FlowPolicy}. */
   readonly flows?: FlowPolicy;
+  /**
+   * Packages that may reach this package's grants by calling it.
+   *
+   * A grant is given to a package, and anything that calls the package can try
+   * to spend it: a policy that lets `execa` spawn lets every dependency that
+   * calls `execa` spawn. `via` names who may. Your own code always may, and so
+   * may a package whose own policy allows the same thing. See
+   * {@link Policy.authority}.
+   */
+  readonly via?: readonly string[];
 }
+
+/**
+ * Whose permission a call needs.
+ *
+ * - `caller` — the package that made the call, alone. When another dependency
+ *   was involved that would itself have been refused, the event says so
+ *   (`borrowed`), and the call goes ahead.
+ * - `chain` — everyone involved: every other dependency on the stack, and the
+ *   package whose import produced the function being called. One of them
+ *   refused, and not named in the grant's `via`, refuses the call.
+ */
+export type Authority = 'caller' | 'chain';
 
 /** The whole resolved policy. */
 export interface Policy {
   readonly mode: Mode;
+  /** Defaults to `caller`. `dephawk init` drafts `chain`. */
+  readonly authority?: Authority;
   /** Applied to any package not named in {@link packages}. */
   readonly default: PackagePolicy;
   /** Per-package overrides, keyed by package name. */

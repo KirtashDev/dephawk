@@ -229,3 +229,41 @@ describe('draftPolicy — flows', () => {
     expect(draft.unattributed).toEqual(['data.egress env:NPM_TOKEN → evil.example:443']);
   });
 });
+
+describe('draftPolicy — who reached through a grant', () => {
+  it('asks for everyone involved, and writes down who was', () => {
+    const draft = draftPolicy(
+      [
+        denied({
+          package: 'runner',
+          capability: 'process.spawn',
+          detail: 'git status',
+          via: ['build-tool'],
+        }),
+        denied({
+          package: 'runner',
+          capability: 'process.spawn',
+          detail: 'git log',
+          via: ['build-tool', 'task-kit'],
+        }),
+      ],
+      options,
+    );
+
+    expect(draft.policy.authority).toBe('chain');
+    expect(draft.policy.packages['runner']).toEqual({
+      spawn: true,
+      via: ['build-tool', 'task-kit'],
+    });
+  });
+
+  it('writes no `via` for a package nobody reached through', () => {
+    const draft = draftPolicy([denied()], options);
+    expect(draft.policy.packages['pkg']?.via).toBeUndefined();
+  });
+
+  it('never drafts a name for a handle nobody could be named for', () => {
+    const draft = draftPolicy([denied({ via: ['(unattributed)', 'pkg'] })], options);
+    expect(draft.policy.packages['pkg']?.via).toBeUndefined();
+  });
+});

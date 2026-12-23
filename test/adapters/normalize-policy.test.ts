@@ -257,3 +257,29 @@ describe('normalizePolicy — flows', () => {
     expect(engine.evaluate(request('other.example:443')).allowed).toBe(false);
   });
 });
+
+describe('normalizePolicy — authority and via', () => {
+  it('reads `authority` and each grant’s `via`', () => {
+    const policy = normalizePolicy({
+      mode: 'enforce',
+      authority: 'chain',
+      packages: { runner: { spawn: true, via: ['build-tool', 7, 'task-kit'] } },
+    });
+
+    expect(policy.authority).toBe('chain');
+    expect(policy.packages['runner']?.via).toEqual(['build-tool', 'task-kit']);
+  });
+
+  it('leaves authority unset — caller — for anything else', () => {
+    expect(normalizePolicy({ mode: 'enforce' }).authority).toBeUndefined();
+    expect(normalizePolicy({ authority: 'everyone' }).authority).toBeUndefined();
+    expect(normalizePolicy({ authority: 'caller' }).authority).toBe('caller');
+  });
+
+  it('ignores a `via` that is not a list', () => {
+    const policy = normalizePolicy({
+      packages: { runner: { spawn: true, via: 'build-tool' } },
+    });
+    expect(policy.packages['runner']?.via).toBeUndefined();
+  });
+});

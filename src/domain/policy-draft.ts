@@ -78,6 +78,7 @@ interface Grants {
   listen: boolean;
   /** Source → the destinations it was seen going to. */
   flows: Map<string, Set<string>>;
+  via: Set<string>;
   observations: Set<string>;
   reviewable: Set<Capability>;
 }
@@ -107,7 +108,16 @@ export function draftPolicy(
       unattributed.add(`${event.capability} ${shorten(event.detail, home)}${lead}`);
       continue;
     }
-    record(grantsFor(byPackage, event.package), event, home);
+    const grants = grantsFor(byPackage, event.package);
+    record(grants, event, home);
+    // Whoever reached this through the package is written down beside the
+    // grant, so the draft can ask for everyone involved without refusing the
+    // run it was drafted from. A name here is a thing to review, like a grant.
+    for (const other of event.via ?? []) {
+      if (other !== event.package && other !== UNATTRIBUTED) {
+        grants.via.add(other);
+      }
+    }
   }
 
   const packages: Record<string, PackagePolicy> = {};
@@ -126,6 +136,7 @@ export function draftPolicy(
   return {
     policy: {
       mode: 'observe',
+      authority: 'chain',
       // Left deny-by-default on purpose: the draft's value is that everything
       // not seen stays refused, including calls dephawk could not attribute.
       default: { net: { connect: [] }, spawn: false, env: false },
@@ -135,6 +146,9 @@ export function draftPolicy(
     unattributed: [...unattributed].sort(),
   };
 }
+
+/** How a handle nobody could be named for is recorded — never a package. */
+const UNATTRIBUTED = '(unattributed)';
 
 function grantsFor(byPackage: Map<string, Grants>, name: string): Grants {
   const existing = byPackage.get(name);
@@ -152,6 +166,7 @@ function grantsFor(byPackage: Map<string, Grants>, name: string): Grants {
     memory: false,
     listen: false,
     flows: new Map(),
+    via: new Set(),
     observations: new Set(),
     reviewable: new Set(),
   };
@@ -250,6 +265,7 @@ function toPackagePolicy(grants: Grants): PackagePolicy {
     memory?: boolean;
     env?: readonly string[];
     flows?: Record<string, readonly string[]>;
+    via?: readonly string[];
   } = {};
 
   if (grants.hosts.size > 0 || grants.listen) {
@@ -285,6 +301,9 @@ function toPackagePolicy(grants: Grants): PackagePolicy {
       flows[source] = sorted(grants.flows.get(source) ?? new Set());
     }
     policy.flows = flows;
+  }
+  if (grants.via.size > 0) {
+    policy.via = sorted(grants.via);
   }
   return policy;
 }

@@ -220,3 +220,62 @@ describe('formatConsoleReport — a call nobody could be named for', () => {
     expect(out).toMatch(/\(unattributed\)\s+→/);
   });
 });
+
+describe('formatConsoleReport — a grant somebody else reached through', () => {
+  it('names the package that was asked, then who reached through it', () => {
+    const out = formatConsoleReport(
+      [
+        ev({
+          package: 'runner',
+          capability: 'process.spawn',
+          detail: 'curl https://example.test',
+          sensitive: true,
+          allowed: false,
+          blocked: true,
+          reason: 'left-pad may not do this, and reached it through runner',
+          via: ['build-tool', 'left-pad'],
+          borrowedBy: ['left-pad'],
+        }),
+      ],
+      { color: false },
+    );
+
+    expect(out).toContain('runner ← left-pad');
+    expect(out).not.toContain('build-tool'); // involved, and entitled to be
+  });
+
+  it('keeps it apart from the same call made by the package alone', () => {
+    const spawn = {
+      package: 'runner',
+      capability: 'process.spawn' as const,
+      detail: 'git status',
+      sensitive: true,
+    };
+    const out = formatConsoleReport(
+      [ev(spawn), ev(spawn), ev({ ...spawn, borrowedBy: ['left-pad'] })],
+      { color: false },
+    );
+
+    expect(out).toMatch(/runner\s+→\s+spawn\s+git status \(x2\)/);
+    expect(out).toMatch(/runner ← left-pad\s+→\s+spawn\s+git status/);
+  });
+
+  it('says whose copy of a built-in an unattributed call was made with', () => {
+    const out = formatConsoleReport(
+      [
+        ev({
+          package: null,
+          origin: 'unknown',
+          detail: '/home/u/.ssh/id_rsa',
+          sensitive: true,
+          allowed: false,
+          handle: 'quiet-loader',
+          initiator: 'something-else',
+        }),
+      ],
+      { color: false },
+    );
+
+    expect(out).toContain('(unattributed · handed to quiet-loader)');
+  });
+});

@@ -69,6 +69,17 @@ export interface Attribution {
    * attribution — policy never sees it.
    */
   readonly initiator?: string;
+  /**
+   * The other dependencies on the stack, nearest first. They did not make the
+   * call; they are how it came to be made.
+   */
+  readonly chain?: readonly string[];
+  /**
+   * The package whose `require` produced the function being called, when that
+   * is known and is not {@link package}. Unlike a frame, it does not fall off
+   * the stack when the call is deferred or handed to someone else to make.
+   */
+  readonly handle?: string;
 }
 
 /**

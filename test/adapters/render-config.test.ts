@@ -149,3 +149,35 @@ describe('renderConfig', () => {
     });
   });
 });
+
+describe('renderConfig — authority and via', () => {
+  it('round-trips a drafted chain policy', async () => {
+    const source = renderConfig({
+      policy: {
+        mode: 'observe',
+        authority: 'chain',
+        default: {},
+        packages: { runner: { spawn: true, via: ['build-tool'] } },
+      },
+      notes: [],
+      unattributed: [],
+    });
+    expect(source).toContain("authority: 'chain'");
+
+    const module = (await import(
+      `data:text/javascript,${encodeURIComponent(source)}`
+    )) as { default: unknown };
+    const parsed = normalizePolicy(module.default);
+    expect(parsed.authority).toBe('chain');
+    expect(parsed.packages['runner']).toEqual({ spawn: true, via: ['build-tool'] });
+  });
+
+  it('says nothing about authority when the policy does not', () => {
+    const source = renderConfig({
+      policy: { mode: 'observe', default: {}, packages: { a: { spawn: true } } },
+      notes: [],
+      unattributed: [],
+    });
+    expect(source).not.toContain('authority');
+  });
+});
