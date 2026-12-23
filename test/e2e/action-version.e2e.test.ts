@@ -105,3 +105,21 @@ describe.skipIf(!onPosix)('e2e: the action passes `harden` through', () => {
     expect(commandLine('spawn,native')).toContain('--harden-keep spawn,native');
   });
 });
+
+describe.skipIf(!onPosix)('e2e: the action passes `advisories` through', () => {
+  const commandLine = (advisories: string | undefined): string =>
+    /^\+ .*$/m.exec(
+      runAction('v1.2.3', advisories === undefined ? {} : { IN_ADVISORIES: advisories }),
+    )?.[0] ?? '';
+
+  it('asks nobody anything by default', () => {
+    expect(commandLine(undefined)).not.toContain('--advisories');
+    expect(commandLine('false')).not.toContain('--advisories');
+    expect(commandLine('')).not.toContain('--advisories');
+  });
+
+  it('turns `true` into --advisories, and `strict` into --advisories=strict', () => {
+    expect(commandLine('true')).toMatch(/ --advisories( |$)/);
+    expect(commandLine('strict')).toContain('--advisories=strict');
+  });
+});

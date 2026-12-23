@@ -281,6 +281,9 @@ For a program of your own (`subcommand: run`), `harden: true` also turns on the
 runtime's permission system for what your policy grants to no package — see
 [Hardening](docs/hardening.md).
 
+`advisories: true` checks the lockfile against the known-malware advisories
+before the install runs — see [below](#known-malware-before-the-install).
+
 `upload-sarif` needs `permissions: { security-events: write }` on the job, which
 is why it is opt-in. Every input, including `mode: enforce`, a `config` path and
 a `working-directory`, is documented in [`action.yml`](action.yml); the reasoning
@@ -342,6 +345,48 @@ Wire the SARIF into GitHub code scanning:
 `continue-on-error` lets the upload run even when dephawk fails the job, so the
 annotations appear on the pull request that caused them. (The action above does
 this for you.)
+
+## Known malware, before the install
+
+Watching what a package does is the only defence against one nobody has
+reported. For one somebody _has_, there is a cheaper answer: do not install it.
+
+```bash
+npx dephawk guard --advisories npm ci
+```
+
+Before `npm ci` runs, dephawk reads the lockfile and looks every package up in
+the [OpenSSF malicious-packages](https://github.com/ossf/malicious-packages)
+advisories, served by [osv.dev](https://osv.dev):
+
+```
+dephawk: not running it — the lockfile names a package published as malware:
+
+  flatmap-stream@0.1.1  MAL-2025-20690  Malicious code in flatmap-stream (npm)
+
+Nothing was run. Remove what is listed from package.json and the lockfile, then try again.
+```
+
+After it runs, whatever the install added to the lockfile is looked up too —
+that is the `npm install something-new` case, where there is nothing to read
+beforehand. And the install itself is still watched, which is the part an
+install firewall does not do: a package that is not on any list yet is the one
+that matters.
+
+- **It is off unless you ask**, because it sends your dependencies' names and
+  versions to osv.dev. Nothing else is sent. Packages your lockfile resolves
+  from a private registry are left out, and so is any scope you name:
+  `--advisories-private @acme`.
+- **If osv.dev cannot be reached**, dephawk says so and runs the command.
+  `--advisories=strict` stops instead.
+- **`--advisories-url <url>`** asks an OSV-compatible mirror of your own.
+- Reads `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`,
+  `pnpm-lock.yaml` and Bun's text `bun.lock`. Exit code 3.
+
+It does not enforce a minimum package age: `npm install --before`, pnpm's
+`minimumReleaseAge` and their equivalents do that at resolution time, where
+they can pick an older version instead of failing. Reasoning in
+[ADR 0015](docs/adr/0015-known-malware-before-the-install.md).
 
 ## What it watches
 
@@ -778,6 +823,8 @@ npx dephawk doctor bun      # or: deno
       Deno's own permission systems, derived from what policy grants to nobody
 - [x] A red-team suite in CI (`npm run red-team`) — every known way around,
       per runtime, with declared gaps
+- [x] Known malware refused before the install (`guard --advisories`) — the
+      open OpenSSF feed, in front of the runtime guard
 - [x] Grants that cannot be borrowed (`authority: 'chain'`, `via`) — everyone
       on the stack is asked, and a built-in remembers which package it was
       handed to

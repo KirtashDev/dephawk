@@ -24,6 +24,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   wrote it — makes that package a party to the call, asked like the rest.
   Covers `require`, `Module._load`, `process.getBuiltinModule`, a property
   descriptor, `fs.promises`, and on Node 24+ and Deno an ES `import`.
+- **`--advisories`: known malware is refused before the install runs.**
+  `dephawk guard --advisories npm ci` reads the lockfile and looks every
+  package up in the OpenSSF malicious-packages advisories (osv.dev). If one is
+  listed, the command is not run. Afterwards, whatever the install added to the
+  lockfile is looked up too. Off unless asked for, because it sends package
+  names and versions to a third party; packages resolved from a private
+  registry, and any scope given to `--advisories-private`, are never sent.
+  `--advisories=strict` also stops when the feed cannot be reached;
+  `--advisories-url` asks a mirror. Reads npm, Yarn (classic and Berry), pnpm
+  (v5–v9) and Bun text lockfiles. Exit code 3. On the Action: `advisories:
+true`. ([`docs/adr/0015`](docs/adr/0015-known-malware-before-the-install.md))
 - **`dephawk init` drafts `authority: 'chain'`**, and beside each grant the
   packages that reached it during the run, as `via`.
 - **Red-team family `authority`**: twelve ways of spending another package's

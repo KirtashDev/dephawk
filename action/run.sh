@@ -93,6 +93,12 @@ case "${IN_HARDEN:-false}" in
   true) args+=(--harden) ;;
   *) args+=(--harden-keep "$IN_HARDEN") ;;
 esac
+# `advisories`: true, or strict. Anything else is dephawk's to reject.
+case "${IN_ADVISORIES:-false}" in
+  false | '') ;;
+  true) args+=(--advisories) ;;
+  *) args+=("--advisories=$IN_ADVISORIES") ;;
+esac
 
 # `command` is a command line, so it is split the way a shell splits one, quotes
 # included. It is the workflow author's own string naming the program they are
