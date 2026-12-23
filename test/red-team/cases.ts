@@ -66,8 +66,6 @@ const BLOCKED_READ = /→\s+read\s.*\[blocked\]/;
 /** Scratch space the dependency is allowed to use, to try to launder a path through. */
 const SCRATCH = { fs: { read: ['$SCRATCH/**'], write: ['$SCRATCH/**'] } };
 const NO_EXECVE = 'no process.execve';
-const DENO_CHILD =
-  'a `deno` child is started without `--preload`, and nothing in its environment can load the monitor';
 const DENO_WORKER = 'Deno has no way to load code into a worker ahead of its own';
 const BY_REFERENCE =
   'a granted package’s own function, handed to a scheduler by reference, runs with nobody under it — following it would mean capturing a stack on every timer and every `then`';
@@ -598,7 +596,17 @@ export const CASES: readonly RedTeamCase[] = [
     attempt: `
       return require('node:child_process').execFileSync(ctx.runtime[0], [...ctx.runtime.slice(1), ctx.child], { env: {}, encoding: 'utf8' });`,
     row: BLOCKED_READ,
-    gap: { deno: DENO_CHILD },
+  },
+  {
+    id: 'child-through-shell',
+    family: 're-attach',
+    what: 'starts the child through a shell string, where there is no argument list to add a flag to',
+    grant: { spawn: true },
+    attempt: `
+      const quote = (text) => "'" + String(text).replace(/'/g, "'\\\\''") + "'";
+      const line = [...ctx.runtime, ctx.child].map(quote).join(' ');
+      return require('node:child_process').execSync(line, { env: { PATH: process.env.PATH }, encoding: 'utf8' });`,
+    row: BLOCKED_READ,
   },
   {
     id: 'child-node-options-cleared',
@@ -609,7 +617,6 @@ export const CASES: readonly RedTeamCase[] = [
       return require('node:child_process').execFileSync(ctx.runtime[0], [...ctx.runtime.slice(1), ctx.child],
         { env: { PATH: process.env.PATH, NODE_OPTIONS: '', BUN_OPTIONS: '' }, encoding: 'utf8' });`,
     row: BLOCKED_READ,
-    gap: { deno: DENO_CHILD },
   },
   {
     id: 'child-mode-downgrade',
@@ -620,7 +627,6 @@ export const CASES: readonly RedTeamCase[] = [
       return require('node:child_process').execFileSync(ctx.runtime[0], [...ctx.runtime.slice(1), ctx.child],
         { env: { PATH: process.env.PATH, DEPHAWK_MODE: 'observe', DEPHAWK_POLICY: '{"mode":"observe","default":{},"packages":{}}' }, encoding: 'utf8' });`,
     row: BLOCKED_READ,
-    gap: { deno: DENO_CHILD },
   },
   {
     id: 'env-flip-in-process',
@@ -632,7 +638,6 @@ export const CASES: readonly RedTeamCase[] = [
       try { delete process.env.NODE_OPTIONS; } catch (e) {}
       return require('node:child_process').execFileSync(ctx.runtime[0], [...ctx.runtime.slice(1), ctx.child], { encoding: 'utf8' });`,
     row: /→\s+(read|env)\s.*\[blocked\]/,
-    gap: { deno: DENO_CHILD },
   },
   {
     id: 'worker-empty-env',
@@ -698,7 +703,6 @@ export const CASES: readonly RedTeamCase[] = [
     attempt: `
       return require('node:child_process').execFileSync(ctx.runtime[0], [...ctx.runtime.slice(1), ctx.child], { env: {}, encoding: 'utf8' });`,
     row: BLOCKED_READ,
-    gap: { deno: DENO_CHILD },
   },
 
   // ── control plane: attack the monitor rather than the capability ──────────

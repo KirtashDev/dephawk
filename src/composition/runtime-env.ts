@@ -14,6 +14,7 @@
  * - **Deno** (2.x) runs `--preload` from its own command line; nothing to
  *   inject, and its stacks are V8's.
  */
+import { denoRequireFragment } from '../adapters/interceptors/monitored-env.js';
 
 /** Append `fragment` to a space-separated options string unless already present. */
 function withFragment(existing: string | undefined, fragment: string): string {
@@ -30,8 +31,10 @@ export function runtimeLoaderEnv(
   base: NodeJS.ProcessEnv,
   registerUrl: string,
 ): Record<string, string> {
+  const withImport = withFragment(base['NODE_OPTIONS'], `--import ${registerUrl}`);
+  const require = denoRequireFragment(registerUrl);
   return {
-    NODE_OPTIONS: withFragment(base['NODE_OPTIONS'], `--import ${registerUrl}`),
+    NODE_OPTIONS: require === null ? withImport : withFragment(withImport, require),
     BUN_OPTIONS: withFragment(base['BUN_OPTIONS'], `--preload ${registerUrl}`),
     BUN_JSC_useTailCalls: 'false',
   };
@@ -41,10 +44,14 @@ export function runtimeLoaderEnv(
 const DENO_RUNNERS: ReadonlySet<string> = new Set(['run', 'test', 'serve', 'bench']);
 
 /**
- * The argv that attaches dephawk to a top-level `deno` command. Deno reads no
- * `NODE_OPTIONS` and has no environment variable for a preload, so the only
- * way in is its own `--preload` flag, inserted right after the subcommand:
+ * The argv that attaches dephawk to a top-level `deno` command: its own
+ * `--preload` flag, inserted right after the subcommand —
  * `deno run -A app.ts` → `deno run --preload <register> -A app.ts`.
+ *
+ * `NODE_OPTIONS=--require` (see {@link runtimeLoaderEnv}) reaches a Deno that
+ * reads it, and that is what covers children. This stays for the command the
+ * user typed, because it does not depend on which Deno that is; loading twice
+ * is harmless, the second finds the monitor installed.
  *
  * Anything else — not `deno`, a subcommand that runs nothing (`fmt`, `lint`),
  * or a command that already preloads dephawk — is returned unchanged.

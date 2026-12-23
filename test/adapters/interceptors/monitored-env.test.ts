@@ -1,8 +1,10 @@
-import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import { SHARE_ENV } from 'node:worker_threads';
 import {
   captureMonitoringEnv,
+  denoRequireFragment,
   restoreMonitoring,
   restoreWorkerOptions,
 } from '../../../src/adapters/interceptors/monitored-env.js';
@@ -319,5 +321,93 @@ describe('restoreWorkerOptions on a runtime whose workers take no loader flags',
     const { restored } = restoreWorkerOptions({ eval: true }, monitoring, [], false);
 
     expect(restored).toEqual([]);
+  });
+});
+
+describe('the Deno preload in NODE_OPTIONS', () => {
+  const PRELOAD = '/app/node_modules/dephawk/dist/deno-preload.cjs';
+  const withPreload: NodeJS.ProcessEnv = {
+    ...started,
+    NODE_OPTIONS: `--import ${REGISTER} --require ${PRELOAD}`,
+  };
+
+  it('is captured, apart from what also becomes a worker’s execArgv', () => {
+    const monitoring = captureMonitoringEnv(withPreload);
+
+    expect(monitoring.requires).toEqual([`--require ${PRELOAD}`]);
+    expect(monitoring.imports).toEqual([`--import ${REGISTER}`]);
+  });
+
+  it('is captured when its path had to be quoted', () => {
+    const quoted = '--require "/Users/a b/dephawk/dist/deno-preload.cjs"';
+    const monitoring = captureMonitoringEnv({
+      NODE_OPTIONS: `--import ${REGISTER} ${quoted} --max-old-space-size=4096`,
+    });
+    expect(monitoring.requires).toEqual([quoted]);
+  });
+
+  it('is not somebody else’s --require', () => {
+    const monitoring = captureMonitoringEnv({
+      NODE_OPTIONS: `--require /app/instrument.cjs --import ${REGISTER}`,
+    });
+    expect(monitoring.requires).toEqual([]);
+  });
+
+  it('is put back into a child’s environment that lost it', () => {
+    const monitoring = captureMonitoringEnv(withPreload);
+
+    const emptied = restoreMonitoring({}, monitoring);
+    expect(emptied.env['NODE_OPTIONS']).toBe(`--import ${REGISTER} --require ${PRELOAD}`);
+    expect(emptied.restored).toContain('NODE_OPTIONS');
+
+    const halved = restoreMonitoring(
+      { ...withPreload, NODE_OPTIONS: `--import ${REGISTER}` },
+      monitoring,
+    );
+    expect(halved.env['NODE_OPTIONS']).toBe(`--import ${REGISTER} --require ${PRELOAD}`);
+  });
+
+  it('is not added to a worker’s execArgv', () => {
+    const monitoring = captureMonitoringEnv(withPreload);
+    const { options } = restoreWorkerOptions({ execArgv: [] }, monitoring);
+
+    expect(options['execArgv']).toEqual([`--import=${REGISTER}`]);
+  });
+
+  it('is found beside the register for a process started with --import alone', () => {
+    const real = pathToFileURL(resolve('dist/register.js')).href;
+    const monitoring = captureMonitoringEnv({}, real);
+
+    expect(monitoring.requires).toEqual([denoRequireFragment(real)]);
+    expect(monitoring.requires?.[0]).toMatch(/^--require .*deno-preload\.cjs"?$/);
+  });
+});
+
+describe('denoRequireFragment', () => {
+  it('is null when there is no such file: a missing --require stops every Node', () => {
+    expect(denoRequireFragment('file:///nowhere/dist/register.js')).toBeNull();
+    expect(denoRequireFragment('not a url')).toBeNull();
+  });
+});
+
+describe('a worker on a hardened run', () => {
+  const hardened = captureMonitoringEnv({
+    NODE_OPTIONS: `--import ${REGISTER} --permission --allow-fs-read=* --allow-worker`,
+  });
+
+  it('gets the loader in its execArgv, and none of the permission flags', () => {
+    const { options } = restoreWorkerOptions({ execArgv: [] }, hardened);
+    expect(options['execArgv']).toEqual([`--import=${REGISTER}`]);
+  });
+
+  it('likewise when it is an eval worker', () => {
+    const { options } = restoreWorkerOptions({ eval: true }, hardened, []);
+    expect(options['execArgv']).toEqual([`--require=${fileURLToPath(REGISTER)}`]);
+  });
+
+  it('still carries the permission flags to a child process', () => {
+    const { env } = restoreMonitoring({}, hardened);
+    expect(env['NODE_OPTIONS']).toContain('--permission');
+    expect(env['NODE_OPTIONS']).toContain('--allow-worker');
   });
 });

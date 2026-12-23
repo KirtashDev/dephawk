@@ -15,7 +15,12 @@ import { join, resolve } from 'node:path';
  * changed) free.
  */
 const root = resolve(import.meta.dirname, '..');
-const BUILD_OUTPUTS = ['dist/cli.js', 'dist/register.js', 'dist/index.js'];
+const BUILD_OUTPUTS = [
+  'dist/cli.js',
+  'dist/register.js',
+  'dist/index.js',
+  'dist/deno-preload.cjs',
+];
 const BUILD_INPUTS = ['src', 'tsup.config.ts', 'package.json'];
 
 function newestMtime(path: string): number {

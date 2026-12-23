@@ -801,16 +801,21 @@ caller from the stack_ — and a dependency’s frame is what attribution reads.
 `bun --preload dephawk/register` without it says so on startup and treats every
 event as unknown origin (deny-by-default under `--enforce`) instead of trusting
 whichever frame survived. Deno’s own `Deno.*` APIs (`Deno.readTextFile`,
-`Deno.Command`) are not intercepted yet — its permission flags are the better
-guard for those.
+`Deno.Command`) are not intercepted yet — `--sandbox` or Deno’s permission
+flags are the guard for those.
 
-On Deno three things are structurally out of reach: an ES module’s _named_
+A `deno` child is followed like a Node one: dephawk’s environment carries a
+`--require` that Deno reads from `NODE_OPTIONS`, so the monitor is in the child
+whether it was started with an emptied environment, through a shell, or under
+another name.
+
+On Deno two things are structurally out of reach: an ES module’s _named_
 import of a `node:` built-in other than the twelve a capability is reached
 through (it binds to Deno’s own function, not the object dephawk patches —
 `fs`, `child_process`, `net`, `http` and the rest of those twelve are answered
-per package and are covered), `deno` child processes, and workers. Use Deno’s permission
-flags as the boundary there — `dephawk run --harden` adds `--deny-run` and
-`--deny-ffi` — and dephawk for who did what. The
+per package and are covered), and workers. Put a boundary under it there —
+`dephawk run --sandbox`, or Deno’s permission flags (`--harden` adds
+`--deny-run` and `--deny-ffi`) — and use dephawk for who did what. The
 [red-team matrix](docs/red-team.md) lists every case, per runtime.
 
 To see what is actually hooked on the runtime in front of you — member by
