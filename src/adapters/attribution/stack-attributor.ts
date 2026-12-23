@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import type { Origin } from '../../domain/origin.js';
 import type { Attribution, Attributor } from '../../application/ports.js';
 import { EVAL_FRAME } from '../interceptors/support.js';
+import { frameOwner } from '../../domain/installer.js';
 
 /**
  * Attributes a call to the package that made it by parsing the raw stack trace.
@@ -52,6 +53,12 @@ export interface StackAttributorOptions {
   readonly selfRoot?: string | null;
   /** Max frames to retain for display. */
   readonly maxFrames?: number;
+  /**
+   * The directories the package manager's own code is in — given only inside
+   * the package manager's own process. With them, a call whose every frame is
+   * in one of them (or is the runtime's) is marked as the installer's.
+   */
+  readonly installerRoots?: readonly string[];
 }
 
 /** How a single stack frame is accounted for. */
@@ -87,6 +94,7 @@ export class StackAttributor implements Attributor {
    */
   private readonly selfSources: string | null;
   private readonly maxFrames: number;
+  private readonly installerRoots: readonly string[];
   private readonly cache = new Map<string, Attribution>();
 
   constructor(options: StackAttributorOptions = {}) {
@@ -97,6 +105,9 @@ export class StackAttributor implements Attributor {
         ? `${this.selfRoot.slice(0, -'dist/'.length)}src/`
         : null;
     this.maxFrames = options.maxFrames ?? 12;
+    this.installerRoots = (options.installerRoots ?? []).map((root) =>
+      root.replace(/\\/g, '/'),
+    );
   }
 
   attribute(rawStack: string): Attribution {
@@ -150,6 +161,12 @@ export class StackAttributor implements Attributor {
     // does not stop at the user's own code: a dependency that calls a function
     // of yours is still what set the call in motion.
     const chain: string[] = [];
+    // Whether the whole stack is the package manager's own: at least one frame
+    // of its code, and not one of anybody else's. Decided on every frame, like
+    // the attribution — not on the twelve kept for display.
+    const asksInstaller = this.installerRoots.length > 0;
+    let installerFrames = 0;
+    let foreignFrames = 0;
 
     for (const line of rawStack.split('\n')) {
       const trimmed = line.trim();
@@ -157,9 +174,22 @@ export class StackAttributor implements Attributor {
         continue; // "Error" header, blank lines, etc.
       }
 
-      const kind = this.classify(trimmed.replace(/\\/g, '/'));
+      const normalised = trimmed.replace(/\\/g, '/');
+      const kind = this.classify(normalised);
       if (kind.kind === 'self') {
         continue; // never blame dephawk for what dephawk observes
+      }
+      if (asksInstaller) {
+        // Code made at runtime is nobody's, whatever it says about itself.
+        const owner =
+          kind.kind === 'eval' || isForgedEvalFrame(normalised)
+            ? 'foreign'
+            : frameOwner(normalised, this.installerRoots);
+        if (owner === 'own') {
+          installerFrames += 1;
+        } else if (owner === 'foreign') {
+          foreignFrames += 1;
+        }
       }
 
       // Keep scanning past maxFrames: the cap is about how much stack we show,
@@ -195,6 +225,13 @@ export class StackAttributor implements Attributor {
       origin,
       frames: Object.freeze(frames),
       ...(chain.length === 0 ? {} : { chain: Object.freeze(chain) }),
+      // Three answers: the installer's and nobody else's; somebody else's; or
+      // nothing but the runtime, which says neither.
+      ...(foreignFrames > 0
+        ? { installer: false }
+        : installerFrames > 0
+          ? { installer: true }
+          : {}),
     };
   }
 

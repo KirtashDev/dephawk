@@ -40,6 +40,12 @@ export interface BuildMonitorOptions {
   readonly sink?: EventSink;
   readonly clock?: Clock;
   readonly attributor?: Attributor;
+  /**
+   * True in the package manager's own process — the one `guard` started, whose
+   * main script is in the directory `policy.installer` names. Only there is a
+   * call ever judged as the installer's.
+   */
+  readonly installerProcess?: boolean;
 }
 
 /**
@@ -52,8 +58,14 @@ export interface BuildMonitorOptions {
 export function buildMonitor(options: BuildMonitorOptions): Monitor {
   const { policy } = options;
   const protectedPaths = options.protectedPaths ?? [];
+  const installerRoots =
+    options.installerProcess === true ? (policy.installer?.roots ?? []) : [];
   return new Monitor({
-    policyEngine: new RulePolicyEngine(policy, protectedPaths),
+    policyEngine: new RulePolicyEngine(
+      policy,
+      protectedPaths,
+      options.installerProcess === true,
+    ),
     sink: options.sink ?? new InMemorySink(),
     clock: options.clock ?? new SystemClock(),
     // Innermost reads the live stack; `CompiledAttributor` overrides it while
@@ -62,7 +74,9 @@ export function buildMonitor(options: BuildMonitorOptions): Monitor {
     attributor:
       options.attributor ??
       new HandleAttributor(
-        new DeferredAttributor(new CompiledAttributor(new StackAttributor())),
+        new DeferredAttributor(
+          new CompiledAttributor(new StackAttributor({ installerRoots })),
+        ),
       ),
     mode: policy.mode,
     interceptors:

@@ -113,7 +113,8 @@ function extractConfig(module: unknown): unknown {
 
 function safeParse(json: string): Policy {
   try {
-    return normalizePolicy(JSON.parse(json));
+    // The one place `installer` is kept: this JSON is what the CLI wrote.
+    return normalizePolicy(JSON.parse(json), { fromCli: true });
   } catch {
     return PERMISSIVE_POLICY;
   }

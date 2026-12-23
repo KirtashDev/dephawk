@@ -24,11 +24,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   listed. `--show-installer` lists everything; the HTML report, `--record`
   and `init` always have every call. For `npm`, `npx`, `pnpm` and `yarn`
   ([`docs/adr/0019`](docs/adr/0019-the-installers-own-work-set-apart.md)).
-- **The README no longer says `guard --enforce` works by itself.** With no
-  policy, enforce mode stops npm at its own first read of `.npmrc`. It needs a
-  policy that grants the package manager (`dephawk init npm ci` drafts one), or
-  `--sandbox`, which needs none. The new line says how many of the installer's
-  calls your policy refuses.
+- **`guard --enforce` installs with no policy written.** It did not: enforce
+  mode refuses what the policy grants to no package, npm's own libraries are
+  packages like any other, and npm was stopped at its first read of `.npmrc`.
+  Now the package manager may do what an install consists of — its
+  environment and settings, its registry, unpacking into `node_modules` and
+  its own cache, starting a process, sending its own token to its own
+  registry — when three things are true of the call: the **process** is the
+  package manager's (its main script is in the directory the command you ran
+  really lives in), **every frame** of the stack is its own code, and the call
+  is **install work**. A lifecycle script is another process: what it reaches
+  for is refused there, and loading npm's own libraries to do it gets it
+  nothing — two end-to-end tests fail if the process test is removed.
+  Anything else the package manager does (a credential file, another host,
+  `npm publish`, a raw `fs` binding) is judged by the policy as before.
+  `--strict-installer` is the old behaviour. Run against the real npm 11
+  (`install`, `ci`, `npx`) and pnpm 10; yarn is recognised and has not been
+  run
+  ([`docs/adr/0020`](docs/adr/0020-what-the-installer-may-do.md)).
 
 ## [0.17.0] — 2026-12-23
 

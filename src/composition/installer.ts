@@ -108,10 +108,73 @@ function rootOf(binary: string, name: string): string | null {
   return null;
 }
 
+/**
+ * Where a package manager keeps what it downloads. Its own directories: what
+ * it writes there is the install, and nothing a project chose the place of.
+ */
+function storesOf(name: string, env: NodeJS.ProcessEnv, home: string): string[] {
+  const set = (...values: readonly (string | undefined)[]): string[] =>
+    values.filter((value): value is string => value !== undefined && isAbsolute(value));
+  switch (name) {
+    case 'npm':
+      return set(env['npm_config_cache'] ?? env['NPM_CONFIG_CACHE'], join(home, '.npm'));
+    case 'pnpm':
+      return set(
+        env['PNPM_HOME'],
+        env['XDG_DATA_HOME'] === undefined
+          ? undefined
+          : join(env['XDG_DATA_HOME'], 'pnpm'),
+        env['XDG_CACHE_HOME'] === undefined
+          ? undefined
+          : join(env['XDG_CACHE_HOME'], 'pnpm'),
+        env['XDG_STATE_HOME'] === undefined
+          ? undefined
+          : join(env['XDG_STATE_HOME'], 'pnpm'),
+        join(home, '.local', 'share', 'pnpm'),
+        join(home, '.local', 'state', 'pnpm'),
+        join(home, '.cache', 'pnpm'),
+        join(home, 'Library', 'pnpm'),
+        join(home, 'Library', 'Caches', 'pnpm'),
+        env['LOCALAPPDATA'] === undefined ? undefined : join(env['LOCALAPPDATA'], 'pnpm'),
+        env['LOCALAPPDATA'] === undefined
+          ? undefined
+          : join(env['LOCALAPPDATA'], 'pnpm-cache'),
+      );
+    case 'yarn':
+      return set(
+        env['YARN_CACHE_FOLDER'],
+        join(home, '.cache', 'yarn'),
+        join(home, 'Library', 'Caches', 'Yarn'),
+        join(home, '.yarn'),
+        env['LOCALAPPDATA'] === undefined
+          ? undefined
+          : join(env['LOCALAPPDATA'], 'Yarn', 'Cache'),
+      );
+    default:
+      return [];
+  }
+}
+
+/** A directory and, when it is reached through a link, where it really is. */
+function withReal(paths: readonly string[]): string[] {
+  const all = new Set<string>();
+  for (const path of paths) {
+    all.add(path);
+    try {
+      all.add(realpathSync(path));
+    } catch {
+      /* not there yet: the path as given is all there is */
+    }
+  }
+  return [...all];
+}
+
 export interface InstallerInputs {
   readonly command: string;
   readonly env: NodeJS.ProcessEnv;
   readonly cwd: string;
+  /** The home directory the install will see. */
+  readonly home: string;
   /** The registry hosts this install is configured to reach. */
   readonly registries: readonly string[];
 }
@@ -147,5 +210,11 @@ export function installerProfile(inputs: InstallerInputs): InstallerProfile | nu
   if (projects.some((each) => root === each || root.startsWith(`${each}${sep}`))) {
     return null;
   }
-  return { name, roots: [root], registries: inputs.registries, projects };
+  return {
+    name,
+    roots: [root],
+    registries: inputs.registries,
+    projects,
+    stores: withReal(storesOf(name, inputs.env, inputs.home)),
+  };
 }

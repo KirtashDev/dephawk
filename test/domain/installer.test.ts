@@ -17,6 +17,7 @@ const profile: InstallerProfile = {
   roots: [ROOT],
   registries: ['registry.npmjs.org'],
   projects: [PROJECT],
+  stores: ['/home/you/.npm'],
 };
 
 /** A stack the way npm's own calls arrive: its code, with the runtime between. */
@@ -168,9 +169,28 @@ describe('who counts as the installer: by where the code is', () => {
     expect(own(read([]))).toBe(false);
   });
 
-  it('your own code and unattributed calls are never the installer', () => {
-    expect(own(read(npmStack(), { origin: 'application' }))).toBe(false);
+  // A package manager kept outside any `node_modules` (corepack's cache) has
+  // frames that read as the application's. It is still found by place.
+  it('counts wherever the installer is kept, but never a call nobody is named for', () => {
+    expect(own(read(npmStack(), { origin: 'application' }))).toBe(true);
     expect(own(read(npmStack(), { origin: 'unknown' }))).toBe(false);
+  });
+
+  it('reads a directory with a parenthesis in its own name', () => {
+    const root = 'C:/Program Files (x86)/nodejs/node_modules/npm';
+    const there: InstallerProfile = { ...profile, roots: [root] };
+    expect(
+      isInstallersOwn(
+        read([`at loadEnv (${root}/lib/index.js:1:1)`, `at ${root}/bin/x.js:2:2`]),
+        there,
+      ),
+    ).toBe(true);
+    expect(
+      isInstallersOwn(
+        read([`at x (${root}/lib/a.js:1:1) y (C:/work/evil.js:2:2)`]),
+        there,
+      ),
+    ).toBe(false);
   });
 
   it('a directory that only starts like the installer’s is not it', () => {

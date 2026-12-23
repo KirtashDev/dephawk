@@ -80,6 +80,14 @@ export interface Attribution {
    * the stack when the call is deferred or handed to someone else to make.
    */
   readonly handle?: string;
+  /**
+   * True when every frame of the live stack — all of it, not the frames kept
+   * for display — is the package manager's own code or the runtime's, and so
+   * is the stack the call was scheduled from. False when a frame is somebody
+   * else's. Absent when the stack is the runtime's alone, and always absent
+   * from an attributor that was not told where the package manager lives.
+   */
+  readonly installer?: boolean;
 }
 
 /**

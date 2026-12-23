@@ -104,6 +104,7 @@ export class Monitor {
       stack: attribution.frames,
       ...(call.valueSensitive === true ? { valueSensitive: true } : {}),
       ...(others.length === 0 ? {} : { others }),
+      ...(attribution.installer === true ? { installer: true } : {}),
     };
 
     const verdict = this.deps.policyEngine.evaluate(request);

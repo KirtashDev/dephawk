@@ -32,4 +32,10 @@ export interface CapabilityRequest {
    * {@link import('./policy.js').Authority}.
    */
   readonly others?: readonly string[];
+  /**
+   * True when this is the package manager's own process and every frame of
+   * the call is the package manager's own code — see
+   * {@link import('./installer.js').installerMay}.
+   */
+  readonly installer?: boolean;
 }

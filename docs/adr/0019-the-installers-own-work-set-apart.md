@@ -76,7 +76,8 @@ Bun (which is not JavaScript and records nothing of its own).
   a fact people could not see before under the noise: **with no policy,
   `guard --enforce npm install` stops npm at its own first read.** Enforce mode
   for an install needs a policy that grants the package manager;
-  `dephawk init npm ci` drafts it. This change does not alter enforcement.
+  `dephawk init npm ci` drafts it. This change does not alter enforcement;
+  [0020](0020-what-the-installer-may-do.md) does.
 - **A declared limit.** `vm.runInThisContext(code, { filename: 'node:fs' })`
   gives a script the runtime's name, so a lifecycle script that loads the
   installer's own libraries and calls them from such a frame passes test 1.
@@ -105,4 +106,4 @@ Bun (which is not JavaScript and records nothing of its own).
   with no policy. That changes what is _allowed_, by a rule the watched code
   can reach for, and wants `authority: 'chain'`
   ([0014](0014-whose-permission-a-call-needs.md)) thought through for it. Not
-  in a change about a report.
+  in a change about a report — it is [0020](0020-what-the-installer-may-do.md).
