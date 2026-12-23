@@ -165,7 +165,7 @@ const NPM_TOOLCHAIN: ReadonlySet<string> = new Set([
 ]);
 
 /** A local path or tarball spec (relative to the caller), not a registry name. */
-function isLocalSpec(spec: string): boolean {
+export function isLocalSpec(spec: string): boolean {
   return (
     spec.startsWith('.') ||
     spec.startsWith('/') ||
@@ -190,7 +190,7 @@ function installedName(directory: string): string | undefined {
   }
 }
 
-function isNpmToolchain(pkg: string | null): boolean {
+export function isNpmToolchain(pkg: string | null): boolean {
   if (pkg === null) {
     return false;
   }

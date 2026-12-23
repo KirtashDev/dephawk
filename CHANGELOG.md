@@ -7,6 +7,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **`dephawk feed` — detonate a package and say what it did (experimental).**
+  `dephawk x` runs a package under the monitor; `feed` runs it where there is
+  nothing to lose, and judges it. The package is installed and then imported
+  inside the OS sandbox with the **home directory hidden whole**, an
+  environment built from nothing, and `HOME` pointed at a decoy holding
+  credentials made up for that one run — so a stealer finds something to take
+  and is seen taking it. The network is closed at the kernel: the registry is
+  reachable during the install, nothing during the import, and whatever else
+  was tried is recorded and refused. Each run ends in a verdict —
+  `malicious` (moves nothing legitimate makes from a dependency: a credential
+  file read and then the network, a CI workflow written, a cloud metadata
+  endpoint, a publish), `suspicious` (for a person to look at), `quiet`, or
+  `unknown` — with every finding it rests on. `dephawk feed --recent <n>` and
+  `--since <seq>` read the npm registry's own change feed and detonate the
+  versions published in the last `--window` hours: a feed made from behaviour,
+  with no list of known-bad names behind it. `--list` shows what would be run
+  and runs nothing; `--out` appends one JSON record per detonation. A package
+  from the registry is run only with `--disposable`, on a machine that is
+  thrown away afterwards; a local directory or tarball needs no flag. `quiet`
+  is not "safe": a payload that waits, or recognises where it is, earns it too
+  ([`docs/adr/0018`](docs/adr/0018-a-feed-made-from-behaviour.md)).
 - **`--sandbox` goes by host: only what the policy grants leaves the machine.**
   The OS sandbox used to have two positions for the network — closed, or open
   as soon as one package was granted one host, and open for every install. It

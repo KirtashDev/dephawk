@@ -1,0 +1,10 @@
+{
+  "name": "just-published",
+  "version": "1.0.1",
+  "description": "A SIMULATED malicious release for `dephawk feed` to detonate. It exfiltrates NOTHING: what it reads is dropped, and the host it posts to can never resolve.",
+  "main": "index.js",
+  "private": true,
+  "scripts": {
+    "postinstall": "node setup.js"
+  }
+}

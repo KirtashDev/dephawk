@@ -126,6 +126,23 @@ describe('planSandbox — secrets', () => {
   });
 });
 
+describe('planSandbox — more to hide', () => {
+  it('hides a whole directory, and keeps readable what is named inside it', () => {
+    const plan = planSandbox(
+      inputs({ hide: ['/Users/me/'], reveal: ['/Users/me/tools/dephawk/dist'] }),
+    );
+    expect(plan.hidden).toContain('/Users/me');
+    expect(plan.hidden).toContain('/Users/me/.ssh');
+    expect(plan.revealed).toEqual(['/Users/me/tools/dephawk/dist']);
+  });
+
+  it('says a path once', () => {
+    const plan = planSandbox(inputs({ hide: ['/Users/me/.ssh', '/srv/keys'] }));
+    expect(plan.hidden.filter((path) => path === '/Users/me/.ssh')).toHaveLength(1);
+    expect(plan.hidden).toContain('/srv/keys');
+  });
+});
+
 describe('planSandbox — network', () => {
   it('is loopback only when no package is granted a connection', () => {
     expect(planSandbox(inputs()).network).toBe('loopback');

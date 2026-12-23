@@ -36,6 +36,27 @@ export function isProfilePath(path: string): boolean {
   return path.startsWith('/') && !/[\u0000-\u001f\u007f]/.test(path);
 }
 
+/** The directories from each hidden path down to what is revealed inside it. */
+function ancestorsInside(
+  revealed: readonly string[],
+  hidden: readonly string[],
+): string[] {
+  const found = new Set<string>();
+  for (const path of revealed) {
+    for (const top of hidden) {
+      if (!path.startsWith(`${top}/`)) {
+        continue;
+      }
+      let at = path.slice(0, path.lastIndexOf('/'));
+      while (at.length >= top.length) {
+        found.add(at);
+        at = at.slice(0, at.lastIndexOf('/'));
+      }
+    }
+  }
+  return [...found].sort();
+}
+
 export function seatbeltProfile(plan: SandboxPlan): string {
   const lines: string[] = ['(version 1)', '(allow default)'];
 
@@ -66,6 +87,15 @@ export function seatbeltProfile(plan: SandboxPlan): string {
   // the rest of the store still not.
   for (const path of plan.revealed) {
     lines.push(`(allow file-read* (subpath ${quote(path)}))`);
+  }
+  // A runtime resolves a path one directory at a time, asking what each is.
+  // So the directories between a hidden path and what is revealed inside it
+  // may be *named* — that they exist, not what is in them.
+  const between = ancestorsInside(plan.revealed, plan.hidden);
+  if (between.length > 0) {
+    lines.push(
+      `(allow file-read-metadata ${between.map((path) => `(literal ${quote(path)})`).join(' ')})`,
+    );
   }
   if (plan.keychain) {
     lines.push(
