@@ -5,6 +5,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-26
+
+A dependency that leaves a program on the machine, outside the project, is now
+reported and — under `--enforce` — refused. It is the one step of the `bee-js`
+hijack that 0.17.4 did not see. It adds a capability and a policy key, and it
+changes what `--enforce` asks of a package that downloads a browser or another
+binary into a cache directory.
+
 ### Added
 
 - **A program left outside the project is reported: `executable-drop`.** The
