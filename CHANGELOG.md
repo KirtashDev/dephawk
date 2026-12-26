@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.17.2] — 2026-12-26
+
+`dephawk run npm test` — the first command anyone types — now reports what
+your dependencies did, and runs under `--enforce`. And the repository says
+where to start if you want to take part.
+
 ### Fixed
 
 - **`dephawk run npm test` reports your dependencies, not npm.** The first
