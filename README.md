@@ -892,7 +892,7 @@ runtime supply-chain monitor](docs/attacking-dephawk.md)** is the write-up of
 attacking dephawk with its own threat model in hand — a one-line attribution
 bypass, a writable audit log, and monitoring that could simply be declined.
 That habit is now a test suite: **[the red-team matrix](docs/red-team.md)** is
-73 ways around dephawk, each run inside a dependency under `--enforce` on Node,
+76 ways around dephawk, each run inside a dependency under `--enforce` on Node,
 Bun and Deno in CI, with the gaps that remain declared rather than omitted
 (`npm run red-team`).
 
@@ -1019,7 +1019,7 @@ there is room at every level:
 - **No code:** run `npx dephawk run npm test` on a real project and
   [report what was noisy or wrong](https://github.com/KirtashDev/dephawk/issues/new/choose).
   Try it somewhere it has never been tried — yarn, Windows, a monorepo.
-- **Security people:** [73 ways around dephawk](docs/red-team.md) are in the
+- **Security people:** [76 ways around dephawk](docs/red-team.md) are in the
   repository with their outcome. Find the 67th
   ([privately](./SECURITY.md) if it works).
 - **Real-world samples:** what a published malicious package actually did,

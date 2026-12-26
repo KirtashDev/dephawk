@@ -11,9 +11,48 @@ import {
 import { inspectFetch, inspectWebSocketOpen } from './egress-api.js';
 import { genuineHref, hasOwnKeys, settleOwn, toText } from './settle.js';
 import { noteRequest } from './taint.js';
+import { extractHost } from '../../domain/host.js';
 
 const http = loadBuiltin('node:http');
 const https = loadBuiltin('node:https');
+
+/** The runtime's own URL parser, taken before any dependency could swap it. */
+const RuntimeURL = URL;
+
+/**
+ * An address as the runtime will read it — when that is not what its text says.
+ *
+ * The policy reads the host out of the text (`extractHost`); the runtime parses
+ * the same text itself, and knows forms a small reader does not: `https:host`
+ * with no slashes, a host written in percent-escapes or as one number
+ * (`http://2852039166/` is `169.254.169.254`). Where the two name different
+ * hosts, the runtime's reading is the one that connects, so it is the one
+ * described, judged and reported.
+ *
+ * Where they agree — every ordinary address — the text is left exactly as
+ * written: reports, baselines and policies drafted from them do not change.
+ * Text the runtime cannot parse on its own is left as written too. That
+ * includes a relative address (`/path`, which Deno resolves against
+ * `--location`): `globalThis.location` is something a dependency can write, so
+ * it is not asked, and such an address names no host a rule could allow.
+ */
+export function asTheRuntimeReads(address: string): string {
+  let parsed: URL;
+  try {
+    parsed = new RuntimeURL(address);
+  } catch {
+    return address;
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (host.length === 0) {
+    return address;
+  }
+  // A backslash, a tab or a line break: read correctly here, but text that
+  // says something else to a person and to anything simpler that reads it
+  // after — `http://host:80\\@other/` looks like a password for `other`.
+  const plain = !/[\\\t\n\r]/.test(address);
+  return plain && extractHost(address) === host ? address : parsed.href;
+}
 
 /**
  * Intercepts outbound connections: `http`/`https` `request`/`get`, and global
@@ -110,8 +149,9 @@ export class NetInterceptor implements CapabilityInterceptor {
         construct(target, args: unknown[], newTarget): object {
           // The address as text, once: the constructor would otherwise ask the
           // caller's object for it again.
-          const detail = genuineHref(args[0]) ?? String(args[0]);
-          args[0] = detail;
+          const address = genuineHref(args[0]) ?? String(args[0]);
+          args[0] = address;
+          const detail = asTheRuntimeReads(address);
           const decision = record({
             capability: 'net.connect',
             detail,
@@ -205,7 +245,7 @@ function settleFetchInput(input: unknown): unknown {
 function describeHttp(args: readonly unknown[], secure: boolean): string {
   const first = args[0];
   if (typeof first === 'string') {
-    return first;
+    return asTheRuntimeReads(first);
   }
   if (first instanceof URL) {
     return first.href;
@@ -221,7 +261,7 @@ function describeHttp(args: readonly unknown[], secure: boolean): string {
 
 function describeFetch(input: unknown): string {
   if (typeof input === 'string') {
-    return input;
+    return asTheRuntimeReads(input);
   }
   if (input instanceof URL) {
     return input.href;

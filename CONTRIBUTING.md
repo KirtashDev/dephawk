@@ -25,7 +25,7 @@ You do not need to know the codebase for the first three.
 - **Send a real-world attack.** A description of what a published package
   actually did — which API, which path, which host — is worth more than a
   feature request. There is an issue template for it.
-- **Find a way past it.** The [red-team matrix](docs/red-team.md) is 73 attempts
+- **Find a way past it.** The [red-team matrix](docs/red-team.md) is 76 attempts
   with their outcome. A 67th that holds is a test; one that does not is a
   security report — see [`SECURITY.md`](./SECURITY.md) for how to send it
   privately. Either way it ends up in the matrix with your name on the commit.

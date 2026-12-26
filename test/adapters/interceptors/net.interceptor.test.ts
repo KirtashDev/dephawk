@@ -1,6 +1,9 @@
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import http from 'node:http';
-import { NetInterceptor } from '../../../src/adapters/interceptors/net.interceptor.js';
+import {
+  NetInterceptor,
+  asTheRuntimeReads,
+} from '../../../src/adapters/interceptors/net.interceptor.js';
 import type { Disposable } from '../../../src/application/ports.js';
 import { recordSpy } from './spy.js';
 
@@ -168,5 +171,80 @@ describe('NetInterceptor — the request described is the request made', () => {
 
     expect(spy.last?.detail).toBe('https://real.invalid/r');
     expect(fetchCalls[0]?.[0]).toBe(request);
+  });
+});
+
+// The policy reads the host out of the address as text; the runtime parses the
+// same text itself. Where they would name different hosts, the runtime's
+// reading is the one described — it is the one that connects.
+describe('NetInterceptor — the address described is the address the runtime reads', () => {
+  it.each([
+    // No slashes after the scheme: still a host, to a URL parser.
+    ['https:other.test/@granted.example', 'https://other.test/@granted.example'],
+    // A host in percent-escapes.
+    ['http://%6fther.test/@granted.example', 'http://other.test/@granted.example'],
+    // One number for an IPv4 address: the cloud metadata service.
+    ['http://2852039166/latest/meta-data/', 'http://169.254.169.254/latest/meta-data/'],
+    ['http://0x7f.1/', 'http://127.0.0.1/'],
+    // Read correctly as text, but saying something else to whoever reads it.
+    ['http://other.test:80\\@granted.example/x', 'http://other.test/@granted.example/x'],
+    ['ht\ttp://other.test/@granted.example', 'http://other.test/@granted.example'],
+  ])('describes %s as %s', (written, read) => {
+    expect(asTheRuntimeReads(written)).toBe(read);
+  });
+
+  it.each([
+    'https://api.example.com',
+    'https://api.example.com/v1?x=1#top',
+    'https://user:pass@api.example.com:8443/x',
+    'https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.21.5.tgz',
+    'https://other.test/@granted.example/x',
+    'http://[::1]:8080/x',
+    'HTTP://API.Example.COM/Path',
+    'not an address',
+    'data:text/plain,hello',
+  ])('leaves %s exactly as written', (written) => {
+    expect(asTheRuntimeReads(written)).toBe(written);
+  });
+
+  it('describes a fetch by the host it will reach, and gives fetch what was written', async () => {
+    const spy = recordSpy();
+    installed = new NetInterceptor().install(spy.record);
+
+    await globalThis.fetch('https:other.test/@granted.example');
+
+    expect(spy.last?.detail).toBe('https://other.test/@granted.example');
+    expect(fetchCalls[0]?.[0]).toBe('https:other.test/@granted.example');
+  });
+
+  it('describes an http request the same way', () => {
+    const spy = recordSpy();
+    installed = new NetInterceptor().install(spy.record);
+
+    http.request('http:other.test/@granted.example');
+
+    expect(spy.last?.detail).toBe('http://other.test/@granted.example');
+    expect(httpCalls[0]?.[0]).toBe('http:other.test/@granted.example');
+  });
+
+  // `globalThis.location` is writable by any code in the process, so it is not
+  // what a relative address is read against: the text stays, and names no host.
+  it('does not take a base for a relative address from globalThis.location', () => {
+    const holder = globalThis as { location?: unknown };
+    const had = Object.getOwnPropertyDescriptor(holder, 'location');
+    Object.defineProperty(holder, 'location', {
+      value: { href: 'https://granted.example/app/' },
+      configurable: true,
+    });
+    try {
+      expect(asTheRuntimeReads('/x')).toBe('/x');
+      expect(asTheRuntimeReads('//other.test/x')).toBe('//other.test/x');
+    } finally {
+      if (had === undefined) {
+        delete holder.location;
+      } else {
+        Object.defineProperty(holder, 'location', had);
+      }
+    }
   });
 });

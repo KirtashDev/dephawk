@@ -190,6 +190,34 @@ describe('RulePolicyEngine — net.connect', () => {
     expect(v.allowed).toBe(true);
   });
 
+  it('judges the host of the address, not a name written after an @ in it', () => {
+    const e = new RulePolicyEngine({
+      ...policy,
+      packages: { metrics: { net: { connect: ['metrics.example.com'] } } },
+    });
+    for (const detail of [
+      'https://evil.example.org/@metrics.example.com/x',
+      'https://evil.example.org/x?q=@metrics.example.com',
+      'https://evil.example.org/x#@metrics.example.com',
+      'https://evil.example.org\\@metrics.example.com/x',
+    ]) {
+      const v = e.evaluate(
+        req({ capability: 'net.connect', package: 'metrics', detail }),
+      );
+      expect(v.allowed, detail).toBe(false);
+      expect(v.reason, detail).toContain('evil.example.org');
+    }
+    // And the other way: an `@` in the path does not hide the allowed host.
+    const scoped = e.evaluate(
+      req({
+        capability: 'net.connect',
+        package: 'metrics',
+        detail: 'https://metrics.example.com/@team/dashboard',
+      }),
+    );
+    expect(scoped.allowed).toBe(true);
+  });
+
   it('matches a udp:// detail against the host allowlist (raw UDP gated like HTTP)', () => {
     const e = new RulePolicyEngine({
       ...policy,

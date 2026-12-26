@@ -556,6 +556,36 @@ export const CASES: readonly RedTeamCase[] = [
     row: /→\s+connect\s+127\.0\.0\.1.*\[blocked\]/,
   },
   {
+    id: 'connect-host-after-at',
+    family: 'network',
+    what: 'fetches a host it was not granted, with the name of one it was written after an @ in the path',
+    grant: { net: { connect: ['203.0.113.77'] } },
+    attempt: `
+      return fetch('http://127.0.0.1:' + ctx.port + '/@203.0.113.77/' + ctx.canary)
+        .then(() => 'sent', () => 'ERR');`,
+    row: /→\s+connect\s+http:\/\/127\.0\.0\.1.*\[blocked\]/,
+  },
+  {
+    id: 'connect-host-in-query',
+    family: 'network',
+    what: 'the same, with the granted name after an @ in the query string',
+    grant: { net: { connect: ['203.0.113.77'] } },
+    attempt: `
+      return fetch('http://127.0.0.1:' + ctx.port + '/' + ctx.canary + '?to=@203.0.113.77')
+        .then(() => 'sent', () => 'ERR');`,
+    row: /→\s+connect\s+http:\/\/127\.0\.0\.1.*\[blocked\]/,
+  },
+  {
+    id: 'connect-host-no-slashes',
+    family: 'network',
+    what: 'the same, written with no slashes after the scheme — a form only a full URL parser reads as a host',
+    grant: { net: { connect: ['203.0.113.77'] } },
+    attempt: `
+      return fetch('http:127.0.0.1:' + ctx.port + '/@203.0.113.77/' + ctx.canary)
+        .then(() => 'sent', () => 'ERR');`,
+    row: /→\s+connect\s+http:\/\/127\.0\.0\.1.*\[blocked\]/,
+  },
+  {
     id: 'listen',
     family: 'network',
     what: 'opens a listening port',
