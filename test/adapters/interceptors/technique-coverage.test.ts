@@ -147,6 +147,15 @@ const FIXTURES: Record<Technique, Fixture> = {
         childProcess.spawn('node', ['-e', '0'], { detached: true, stdio: 'ignore' }),
       ),
   },
+  'executable-drop': {
+    capability: 'fs.executable',
+    // bee-js 13.3.0: a backdoor written into a new directory under home, with
+    // an execute bit. The path is not there, so the mode would apply.
+    exercise: () =>
+      throughFs(() =>
+        fs.writeFileSync(`${HOME}/.solidity/linux_amd64`, 'x', { mode: 0o755 }),
+      ),
+  },
   'destructive-wipe': {
     capability: 'fs.write',
     // A home directory is not secret-shaped: this is the case the pre-filter

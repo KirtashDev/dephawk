@@ -59,6 +59,8 @@ const INSTALL: readonly (readonly [Capability, string])[] = [
   ['process.native', `${ROOT}/dist/reflink.darwin-arm64.node`],
   ['process.native', 'process.binding(util)'],
   ['data.egress', 'env:NPM_TOKEN → registry.npmjs.org'],
+  // A file unpacked with its execute bit, in the installer's own store.
+  ['fs.executable', '/home/you/.npm/_cacache/tmp/git-clone-1/bin/run'],
 ];
 
 /** What is refused to the installer as to anyone. */
@@ -71,6 +73,9 @@ const NEVER: readonly (readonly [Capability, string])[] = [
   ['fs.write', `${PROJECT}/.github/workflows/ci.yml`],
   ['fs.write', `${PROJECT}/node_modules/left-pad/.github/workflows/ci.yml`],
   ['fs.write', '/elsewhere/node_modules/left-pad/package.json'],
+  ['fs.executable', '/home/you/.solidity/linux_amd64'],
+  ['fs.executable', '/tmp/payload'],
+  ['fs.executable', '(descriptor 21, path unknown)'],
   ['net.connect', 'https://collector.example/drop'],
   ['net.connect', 'http://169.254.169.254/latest/meta-data/'],
   ['net.resolve', 'collector.example'],

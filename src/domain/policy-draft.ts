@@ -64,6 +64,8 @@ const NEEDS_REVIEW: readonly Capability[] = [
   // A drafted `flows` entry says "this secret may be sent to that host". It is
   // drafted so the run passes; whether it *should* is the question to ask.
   'data.egress',
+  // A path, so bounded — but what is granted is leaving a program there.
+  'fs.executable',
 ];
 
 interface Grants {
@@ -71,6 +73,7 @@ interface Grants {
   envVars: Set<string>;
   reads: Set<string>;
   writes: Set<string>;
+  executables: Set<string>;
   spawn: boolean;
   native: boolean;
   evaluate: boolean;
@@ -160,6 +163,7 @@ function grantsFor(byPackage: Map<string, Grants>, name: string): Grants {
     envVars: new Set(),
     reads: new Set(),
     writes: new Set(),
+    executables: new Set(),
     spawn: false,
     native: false,
     evaluate: false,
@@ -206,6 +210,11 @@ function record(grants: Grants, event: DhEvent, home: string): void {
     case 'fs.write':
       grants.writes.add(detail);
       grants.observations.add(`wrote ${detail}`);
+      break;
+    case 'fs.executable':
+      grants.executables.add(detail);
+      grants.reviewable.add('fs.executable');
+      grants.observations.add(`made ${detail} executable, outside the project`);
       break;
     case 'process.spawn':
       grants.spawn = true;
@@ -274,10 +283,11 @@ function toPackagePolicy(grants: Grants): PackagePolicy {
       ...(grants.listen ? { listen: true } : {}),
     };
   }
-  if (grants.reads.size > 0 || grants.writes.size > 0) {
+  if (grants.reads.size > 0 || grants.writes.size > 0 || grants.executables.size > 0) {
     policy.fs = {
       ...(grants.reads.size > 0 ? { read: sorted(grants.reads) } : {}),
       ...(grants.writes.size > 0 ? { write: sorted(grants.writes) } : {}),
+      ...(grants.executables.size > 0 ? { executable: sorted(grants.executables) } : {}),
     };
   }
   if (grants.spawn) {

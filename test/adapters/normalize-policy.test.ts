@@ -283,3 +283,23 @@ describe('normalizePolicy — authority and via', () => {
     expect(policy.packages['runner']?.via).toBeUndefined();
   });
 });
+
+describe('normalizePolicy — fs.executable', () => {
+  it('reads the list and expands ~ like the other path lists', () => {
+    const policy = normalizePolicy(
+      {
+        mode: 'enforce',
+        packages: {
+          playwright: { fs: { executable: ['~/.cache/ms-playwright/**'] } },
+          sloppy: { fs: { executable: 'everything' } },
+        },
+      },
+      { homeDir: '/home/alice' },
+    );
+    expect(policy.packages['playwright']?.fs?.executable).toEqual([
+      '/home/alice/.cache/ms-playwright/**',
+    ]);
+    // Not a list: no grant, rather than a guess at what was meant.
+    expect(policy.packages['sloppy']?.fs?.executable ?? []).toEqual([]);
+  });
+});

@@ -8,6 +8,7 @@
 export const CAPABILITIES = [
   'fs.read',
   'fs.write',
+  'fs.executable',
   'net.connect',
   'net.resolve',
   'net.listen',
@@ -46,6 +47,12 @@ export const CAPABILITY_META: Readonly<Record<Capability, CapabilityMeta>> = {
     label: 'write',
     description: 'Write or modify a file on disk.',
     detailCanBeSensitive: true,
+  },
+  'fs.executable': {
+    label: 'chmod+x',
+    description:
+      'Make a file executable outside the project and outside node_modules (chmod, a file created or copied with an execute bit).',
+    detailCanBeSensitive: false,
   },
   'net.connect': {
     label: 'connect',

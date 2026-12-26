@@ -181,3 +181,22 @@ describe('renderConfig — authority and via', () => {
     expect(source).not.toContain('authority');
   });
 });
+
+describe('renderConfig — fs.executable', () => {
+  it('writes the list back in a form the loader reads', () => {
+    const source = renderConfig({
+      policy: {
+        mode: 'observe',
+        default: {},
+        packages: {
+          playwright: { fs: { executable: ['~/.cache/ms-playwright/'] } },
+        },
+      },
+      notes: [],
+      unattributed: [],
+    });
+    expect(source).toMatch(
+      /fs: \{ executable: \[\s*['"]~\/\.cache\/ms-playwright\/['"],?\s*\] \}/,
+    );
+  });
+});

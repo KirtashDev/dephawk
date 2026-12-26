@@ -1,7 +1,12 @@
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isPersistenceTarget, isSensitivePath } from '../../domain/sensitivity.js';
-import { isPersistenceWrite, isWipeTarget } from '../../domain/threat.js';
+import {
+  isOutsideProject,
+  isPersistenceWrite,
+  projectRootOf,
+  isWipeTarget,
+} from '../../domain/threat.js';
 import {
   isDephawkConfigPath,
   protectedPathAffectedBy,
@@ -17,13 +22,15 @@ import {
   restorer,
   type RecordFn,
 } from './support.js';
-import { decodePath, settlePath } from './settle.js';
+import { decodePath, settleBag, settlePath } from './settle.js';
 import { noteSecretFile } from './taint.js';
 
 const fs = loadBuiltin('node:fs') as Record<string, unknown> & {
   realpathSync?: ((p: string) => string) & { native?: (p: string) => string };
   promises?: Record<string, unknown>;
 };
+
+const homeDirectory = (loadBuiltin('node:os') as { homedir(): string }).homedir;
 
 /** Node's own path-type check: true for a Buffer *and* any plain Uint8Array. */
 const isUint8Array = (
@@ -57,6 +64,48 @@ interface FsMethod {
    * destination leaf as an `fs.write`.
    */
   readonly treeCopy?: boolean;
+  /**
+   * Where this member says what permissions the file ends up with, if it does:
+   * the way an execute bit gets onto a file. See {@link ModeSource}.
+   */
+  readonly mode?: ModeSource;
+}
+
+/**
+ * How a member can leave an executable file behind.
+ *
+ * - `set`: the mode is the argument at `index`, applied to a file that exists
+ *   (`chmod`).
+ * - `create`: the mode is the argument at `index`, used only if the call
+ *   creates the file (`open(path, 'w', 0o755)`).
+ * - `options`: the same, as the `mode` property of the options object at
+ *   `index` (`writeFile`, `createWriteStream`).
+ * - `source`: the destination takes the permissions of the source
+ *   (`copyFile`, `rename`, `link`, `cp`).
+ * - `descriptor`: as `set`, on an open file instead of a path (`fchmod`).
+ */
+type ModeSource =
+  | { readonly kind: 'set'; readonly index: number }
+  | { readonly kind: 'descriptor'; readonly index: number }
+  | { readonly kind: 'create'; readonly index: number }
+  | { readonly kind: 'options'; readonly index: number }
+  | { readonly kind: 'source' };
+
+/** Owner, group or other: any of them makes the file something to run. */
+const EXECUTE_BITS = 0o111;
+
+/**
+ * The execute bits of a mode argument, read the way Node reads one: an integer,
+ * or a string of octal digits. Anything else Node refuses, so it grants nothing.
+ */
+function executeBits(mode: unknown): number {
+  if (typeof mode === 'number') {
+    return Number.isInteger(mode) ? mode & EXECUTE_BITS : 0;
+  }
+  if (typeof mode === 'string' && /^[0-7]+$/.test(mode)) {
+    return Number.parseInt(mode, 8) & EXECUTE_BITS;
+  }
+  return 0;
 }
 
 const reads = (key: string): FsMethod => ({
@@ -69,11 +118,24 @@ const writes = (key: string): FsMethod => ({
   paths: [{ index: 0, capability: 'fs.write' }],
 });
 
+/** A write whose options (at `index`) can carry the mode of a new file. */
+const creates = (key: string, index: number): FsMethod => ({
+  ...writes(key),
+  mode: { kind: 'options', index },
+});
+
+/** `chmod(path, mode)`: a write that sets the permissions outright. */
+const setsMode = (key: string): FsMethod => ({
+  ...writes(key),
+  mode: { kind: 'set', index: 1 },
+});
+
 /** `open`/`openSync`/`promises.open` — path at index 0, flags at index 1. */
 const opens = (key: string): FsMethod => ({
   key,
   paths: [{ index: 0, capability: 'fs.read' }],
   flagsIndex: 1,
+  mode: { kind: 'create', index: 2 },
 });
 
 /**
@@ -125,11 +187,11 @@ const SINGLE_PATH: readonly FsMethod[] = [
   // secret directory — a recon/exfil channel that never calls a read member.
   reads('watch'),
   reads('watchFile'),
-  writes('writeFile'),
-  writes('writeFileSync'),
-  writes('appendFile'),
-  writes('appendFileSync'),
-  writes('createWriteStream'),
+  creates('writeFile', 2),
+  creates('writeFileSync', 2),
+  creates('appendFile', 2),
+  creates('appendFileSync', 2),
+  creates('createWriteStream', 1),
   // Destruction is a write: erasing a file changes it as surely as rewriting it,
   // and these are the members an attacker reaches for to remove evidence.
   writes('unlink'),
@@ -145,10 +207,15 @@ const SINGLE_PATH: readonly FsMethod[] = [
   // marking a dropped payload executable, or back-dating a tampered file to hide
   // it. The `f`-variants take a descriptor, not a path, so they are out of scope
   // like the rest of the fd-based surface.
-  writes('chmod'),
-  writes('chmodSync'),
-  writes('lchmod'),
-  writes('lchmodSync'),
+  setsMode('chmod'),
+  setsMode('chmodSync'),
+  setsMode('lchmod'),
+  setsMode('lchmodSync'),
+  // A descriptor, not a path — and one line away from `chmod`: open the file,
+  // then `fchmod(fd, 0o755)`. Nothing else about a descriptor is judged here,
+  // but this is, with the path the descriptor was opened by.
+  { key: 'fchmod', paths: [], mode: { kind: 'descriptor', index: 1 } },
+  { key: 'fchmodSync', paths: [], mode: { kind: 'descriptor', index: 1 } },
   writes('chown'),
   writes('chownSync'),
   writes('lchown'),
@@ -164,6 +231,7 @@ const TWO_PATHS: readonly FsMethod[] = [
   // Renaming removes the original and creates the target: both are writes.
   {
     key: 'rename',
+    mode: { kind: 'source' },
     treeCopy: true,
     paths: [
       { index: 0, capability: 'fs.write' },
@@ -172,6 +240,7 @@ const TWO_PATHS: readonly FsMethod[] = [
   },
   {
     key: 'renameSync',
+    mode: { kind: 'source' },
     treeCopy: true,
     paths: [
       { index: 0, capability: 'fs.write' },
@@ -181,6 +250,7 @@ const TWO_PATHS: readonly FsMethod[] = [
   // Copying reads the source and writes the destination.
   {
     key: 'copyFile',
+    mode: { kind: 'source' },
     paths: [
       { index: 0, capability: 'fs.read' },
       { index: 1, capability: 'fs.write' },
@@ -188,6 +258,7 @@ const TWO_PATHS: readonly FsMethod[] = [
   },
   {
     key: 'copyFileSync',
+    mode: { kind: 'source' },
     paths: [
       { index: 0, capability: 'fs.read' },
       { index: 1, capability: 'fs.write' },
@@ -199,6 +270,7 @@ const TWO_PATHS: readonly FsMethod[] = [
   // not enough.
   {
     key: 'cp',
+    mode: { kind: 'source' },
     treeCopy: true,
     paths: [
       { index: 0, capability: 'fs.read' },
@@ -207,6 +279,7 @@ const TWO_PATHS: readonly FsMethod[] = [
   },
   {
     key: 'cpSync',
+    mode: { kind: 'source' },
     treeCopy: true,
     paths: [
       { index: 0, capability: 'fs.read' },
@@ -225,6 +298,7 @@ const TWO_PATHS: readonly FsMethod[] = [
   // The destination is a write too (the into-package takeover check applies).
   {
     key: 'link',
+    mode: { kind: 'source' },
     paths: [
       { index: 0, capability: 'fs.read' },
       { index: 0, capability: 'fs.write' },
@@ -233,6 +307,7 @@ const TWO_PATHS: readonly FsMethod[] = [
   },
   {
     key: 'linkSync',
+    mode: { kind: 'source' },
     paths: [
       { index: 0, capability: 'fs.read' },
       { index: 0, capability: 'fs.write' },
@@ -260,7 +335,11 @@ const METHODS: readonly FsMethod[] = [...SINGLE_PATH, ...TWO_PATHS];
 
 /** The subset `fs.promises` exposes, under the same names. */
 const PROMISE_METHODS: readonly FsMethod[] = METHODS.filter(
-  (method) => !method.key.endsWith('Sync') && !method.key.startsWith('create'),
+  (method) =>
+    !method.key.endsWith('Sync') &&
+    !method.key.startsWith('create') &&
+    // There it is `FileHandle.chmod`, patched when the first handle is seen.
+    method.key !== 'fchmod',
 );
 
 export interface FsInterceptorOptions {
@@ -271,6 +350,12 @@ export interface FsInterceptorOptions {
    * are worth reporting at all.
    */
   readonly protectedPaths?: readonly string[];
+  /**
+   * The directory inside which making a file executable is nobody's business:
+   * the project. Defaults to the directory the process was started in; null
+   * exempts nothing. See {@link isOutsideProject}.
+   */
+  readonly projectRoot?: string | null;
 }
 
 /**
@@ -293,13 +378,19 @@ export interface FsInterceptorOptions {
 export class FsInterceptor implements CapabilityInterceptor {
   readonly name = 'fs';
   private readonly protectedPaths: readonly string[];
+  private readonly projectRoot: string | null;
+  private record: RecordFn | null = null;
+  private fileHandlePatched = false;
 
   constructor(options: FsInterceptorOptions = {}) {
     this.protectedPaths = options.protectedPaths ?? [];
+    this.projectRoot =
+      options.projectRoot === undefined ? startDirectory() : options.projectRoot;
   }
 
   install(record: RecordFn): Disposable {
     const restores: (() => void)[] = [];
+    this.record = record;
 
     this.patchAll(fs as unknown as Record<string, unknown>, METHODS, record, restores);
 
@@ -323,6 +414,7 @@ export class FsInterceptor implements CapabilityInterceptor {
         method.key,
         (original) =>
           (...args: unknown[]): unknown => {
+            forgetResolvedPath();
             // Judge the paths Node will open, not the ones the caller's object
             // answers with this time: see {@link settlePath}.
             settlePathArguments(method, args);
@@ -347,8 +439,15 @@ export class FsInterceptor implements CapabilityInterceptor {
                 }
               }
             }
+            if (method.mode !== undefined && EXECUTE_BITS_MEAN_SOMETHING) {
+              this.checkExecutable(record, method, method.mode, args);
+            }
             if (method.treeCopy) {
               this.checkTreeCopy(record, method, args);
+            }
+            if (method.flagsIndex !== undefined && EXECUTE_BITS_MEAN_SOMETHING) {
+              // Remember which path the descriptor is for: `fchmod` will ask.
+              return this.openAndRemember(original, args, restores);
             }
             return original(...args);
           },
@@ -365,6 +464,9 @@ export class FsInterceptor implements CapabilityInterceptor {
    * `Bun.write` — is judged by exactly the same rules, symlinks included.
    */
   checkPath(record: RecordFn, capability: Capability, path: string): void {
+    // Called from other surfaces too (Bun's own file API), with no wrapper
+    // above to have done this: an answer from an earlier call is never reused.
+    forgetResolvedPath();
     const isProtected = protectedPathAffectedBy(path, this.protectedPaths) !== null;
     // A write into an installed package's directory is reported whatever the
     // path looks like: only the policy engine knows who is writing, and one
@@ -442,6 +544,268 @@ export class FsInterceptor implements CapabilityInterceptor {
   }
 
   /**
+   * Report a call that leaves an executable file outside the project and
+   * outside every `node_modules` — or changes one that is there — and throw
+   * when it is refused.
+   *
+   * A dropper's payload is a file like any other until it can be run, and the
+   * path it is written to (`~/.solidity/linux_amd64`, bee-js 13.3.0) is
+   * nothing the write-side rules recognise. What gives it away is the execute
+   * bit, which arrives one of the ways {@link ModeSource} lists. The cheap
+   * question — is an execute bit being asked for at all? — is asked first
+   * wherever it settles the matter.
+   */
+  private checkExecutable(
+    record: RecordFn,
+    method: FsMethod,
+    source: ModeSource,
+    args: unknown[],
+  ): void {
+    switch (source.kind) {
+      case 'set': {
+        if (executeBits(args[source.index]) === 0) {
+          return;
+        }
+        const path = resolvePath(args[0]);
+        if (path !== null) {
+          this.checkMadeExecutable(record, path);
+        }
+        return;
+      }
+      case 'descriptor': {
+        if (executeBits(args[source.index]) !== 0) {
+          this.checkDescriptorMadeExecutable(record, args[0]);
+        }
+        return;
+      }
+      case 'create': {
+        const flags =
+          method.flagsIndex === undefined ? undefined : args[method.flagsIndex];
+        const writes = accessMode(flags).write;
+        const executable = executeBits(args[source.index]) !== 0;
+        if (writes || executable) {
+          this.checkWrittenExecutable(record, args[0], executable, writes);
+        }
+        return;
+      }
+      case 'options': {
+        let executable = false;
+        const given = args[source.index];
+        if (typeof given === 'object' && given !== null) {
+          // Read once, like every other argument that is judged: an options
+          // object can answer `0o644` to this and `0o755` to Node.
+          const options = settleBag(given) as Record<string, unknown>;
+          args[source.index] = options;
+          executable = executeBits(options['mode']) !== 0;
+        }
+        this.checkWrittenExecutable(record, args[0], executable, true);
+        return;
+      }
+      case 'source': {
+        const from = resolvePath(args[0]);
+        const to = resolvePath(args[1]);
+        if (from === null || to === null) {
+          return;
+        }
+        const target = this.outsideTarget(to);
+        if (target === null) {
+          return;
+        }
+        // A program arrives with its permissions; one that is already there is
+        // replaced. A directory's leaves are judged by {@link checkTreeCopy}.
+        if (isProgram(followedStat(from)) || isProgram(followedStat(to))) {
+          this.reportExecutable(record, target);
+        }
+        return;
+      }
+    }
+  }
+
+  /**
+   * How to name `path` in a report if it is outside the project, or null if
+   * it is not. Where it is decides on the real location — `chmod` and `open`
+   * follow links, so a link in the project to a file outside it is outside.
+   * What it is called stays what the caller called it wherever that already
+   * says so, because a grant is written the same way (`~/.cache/…`) and a home
+   * directory reached through a link (`/var` on macOS) would never match its
+   * own real path.
+   */
+  private outsideTarget(path: string): string | null {
+    const real = realPathOf(path) ?? path;
+    if (!isOutsideProject(real, this.projectRoot)) {
+      return null;
+    }
+    return isOutsideProject(path, this.projectRoot) ? path : real;
+  }
+
+  /** `chmod +x` on `path`. */
+  private checkMadeExecutable(record: RecordFn, path: string): void {
+    const target = this.outsideTarget(path);
+    if (target === null) {
+      return;
+    }
+    // A directory needs the bit to be entered; a file that has it already
+    // gains nothing; a file that is not there makes the call fail.
+    const stat = followedStat(path);
+    if (stat === null || !stat.isFile() || (stat.mode & EXECUTE_BITS) !== 0) {
+      return;
+    }
+    this.reportExecutable(record, target);
+  }
+
+  /**
+   * `fchmod +x`. The descriptor is placed by the path it was opened with —
+   * checked against the file it is open on now, since a number is reused the
+   * moment it is closed. One that cannot be placed (it was not opened through
+   * `fs`) is reported as such: no rule can exempt what has no path.
+   */
+  private checkDescriptorMadeExecutable(record: RecordFn, descriptor: unknown): void {
+    if (typeof descriptor !== 'number') {
+      return;
+    }
+    const open = descriptorStat(descriptor);
+    if (open === null || !open.isFile() || (open.mode & EXECUTE_BITS) !== 0) {
+      return;
+    }
+    const path = pathOfDescriptor(descriptor, open);
+    if (path === null) {
+      this.reportExecutable(record, `(descriptor ${String(descriptor)}, path unknown)`);
+      return;
+    }
+    const target = this.outsideTarget(path);
+    if (target !== null) {
+      this.reportExecutable(record, target);
+    }
+  }
+
+  /**
+   * A write that creates a file with an execute bit, or writes into one that
+   * has it. The mode of a creating call applies only when the call creates: on
+   * a file that exists the operating system ignores it. And a program that is
+   * already there, rewritten, is a different program — `~/.local/bin/tool`
+   * with a new body needs no `chmod` at all.
+   */
+  private checkWrittenExecutable(
+    record: RecordFn,
+    pathArgument: unknown,
+    createsExecutable: boolean,
+    writes: boolean,
+  ): void {
+    const path = resolvePath(pathArgument);
+    if (path === null) {
+      return;
+    }
+    const target = this.outsideTarget(path);
+    if (target === null) {
+      return;
+    }
+    const stat = followedStat(path);
+    if (stat === null ? createsExecutable : writes && isProgram(stat)) {
+      this.reportExecutable(record, target);
+    }
+  }
+
+  private reportExecutable(record: RecordFn, path: string): void {
+    const decision = report(record, 'fs.executable', path);
+    if (!decision.allow) {
+      throw blockedError(`fs.executable of ${path}`, decision.reason);
+    }
+  }
+
+  /**
+   * Call an `open` member and note which path the descriptor it returns is
+   * for, in whichever of the three ways it returns one: a number, a callback's
+   * second argument, or a `FileHandle` from a promise.
+   */
+  private openAndRemember(
+    original: (...args: unknown[]) => unknown,
+    args: unknown[],
+    restores: (() => void)[],
+  ): unknown {
+    const path = resolvePath(args[0]);
+    if (path === null) {
+      return original(...args);
+    }
+    const last = args.length - 1;
+    const callback = args[last];
+    if (typeof callback === 'function') {
+      args[last] = function (this: unknown, ...results: unknown[]): unknown {
+        if (
+          (results[0] === null || results[0] === undefined) &&
+          typeof results[1] === 'number'
+        ) {
+          rememberDescriptor(results[1], path);
+        }
+        return Reflect.apply(callback, this, results);
+      };
+      return original(...args);
+    }
+    const result = original(...args);
+    if (typeof result === 'number') {
+      rememberDescriptor(result, path);
+    } else if (result instanceof Promise) {
+      // Registered before the caller can register anything, so the handle is
+      // known — and its class patched — before the caller holds it.
+      Reflect.apply(promiseThen, result, [
+        (handle: unknown): void => {
+          const fd = (handle as { fd?: unknown } | null)?.fd;
+          if (typeof fd === 'number') {
+            rememberDescriptor(fd, path);
+          }
+          this.patchFileHandle(handle, restores);
+        },
+        (): void => undefined,
+      ]);
+    }
+    return result;
+  }
+
+  /**
+   * `FileHandle.prototype.chmod`, patched the first time a handle is seen: the
+   * class is not exported, and there is no instance of it until a file is
+   * opened.
+   */
+  private patchFileHandle(handle: unknown, restores: (() => void)[]): void {
+    if (this.fileHandlePatched || this.record === null) {
+      return;
+    }
+    if (typeof handle !== 'object' || handle === null) {
+      return;
+    }
+    const prototype = Object.getPrototypeOf(handle) as Record<string, unknown> | null;
+    if (prototype === null || typeof prototype['chmod'] !== 'function') {
+      return;
+    }
+    this.fileHandlePatched = true;
+    const record = this.record;
+    const check = (descriptor: unknown): void => {
+      this.checkDescriptorMadeExecutable(record, descriptor);
+    };
+    const restore = patchMethod(
+      prototype,
+      'chmod',
+      (original) =>
+        function (this: unknown, ...args: unknown[]): unknown {
+          if (executeBits(args[0]) !== 0) {
+            try {
+              check((this as { fd?: unknown }).fd);
+            } catch (refused) {
+              // The method answers with a promise, so a refusal is one too.
+              return Promise.reject(refused as Error);
+            }
+          }
+          return Reflect.apply(original, this, args);
+        },
+    );
+    if (restore) {
+      restores.push(() => {
+        restore();
+        this.fileHandlePatched = false;
+      });
+    }
+  }
+
+  /**
    * For a directory `cp`/`rename`, judge each destination leaf the recursive copy
    * will create as an `fs.write`. The leaves never pass through a patched member
    * (Node copies them internally), so without this a payload staged in a mundane
@@ -464,8 +828,14 @@ export class FsInterceptor implements CapabilityInterceptor {
     if (!isRename && !isRecursiveCp(args)) {
       return;
     }
+    // Leaves keep their permissions, so a tree with a program in it, copied
+    // or moved out of the project, leaves that program there.
+    const outside = EXECUTE_BITS_MEAN_SOMETHING ? this.outsideTarget(destination) : null;
     for (const rel of relativeLeaves(source)) {
       this.checkWriteLeaf(record, join(destination, rel));
+      if (outside !== null && isProgram(statOf(join(source, rel)))) {
+        this.reportExecutable(record, join(outside, rel));
+      }
     }
   }
 
@@ -534,10 +904,140 @@ const nativeReaddir: ((p: string, opts: object) => Dirent[]) | undefined =
   typeof fs['readdirSync'] === 'function'
     ? (fs['readdirSync'] as (p: string, opts: object) => Dirent[])
     : undefined;
-const nativeLstat: ((p: string) => { isDirectory(): boolean }) | undefined =
+type Stat = { isDirectory(): boolean; isFile(): boolean; mode: number };
+const nativeLstat: ((p: string) => Stat) | undefined =
   typeof fs['lstatSync'] === 'function'
-    ? (fs['lstatSync'] as (p: string) => { isDirectory(): boolean })
+    ? (fs['lstatSync'] as (p: string) => Stat)
     : undefined;
+
+/** What is at `path` — not following a final link — or null when nothing is. */
+function statOf(path: string): Stat | null {
+  if (nativeLstat === undefined) {
+    return null;
+  }
+  try {
+    return nativeLstat(path);
+  } catch {
+    return null;
+  }
+}
+
+/** What `path` leads to, following links as `chmod` and `open` do, or null. */
+function followedStat(path: string): Stat | null {
+  if (nativeStat === undefined) {
+    return statOf(path);
+  }
+  try {
+    return nativeStat(path);
+  } catch {
+    return null;
+  }
+}
+
+/** A regular file with an execute bit. */
+function isProgram(stat: Stat | null): boolean {
+  return stat !== null && stat.isFile() && (stat.mode & EXECUTE_BITS) !== 0;
+}
+
+type DescriptorStat = Stat & { dev: number; ino: number };
+const nativeFstat: ((fd: number) => DescriptorStat) | undefined =
+  typeof fs['fstatSync'] === 'function'
+    ? (fs['fstatSync'] as (fd: number) => DescriptorStat)
+    : undefined;
+const nativeStat: ((p: string) => DescriptorStat) | undefined =
+  typeof fs['statSync'] === 'function'
+    ? (fs['statSync'] as (p: string) => DescriptorStat)
+    : undefined;
+const nativeReadlink: ((p: string) => string) | undefined =
+  typeof fs['readlinkSync'] === 'function'
+    ? (fs['readlinkSync'] as (p: string) => string)
+    : undefined;
+const promiseThen = Promise.prototype.then;
+
+function descriptorStat(descriptor: number): DescriptorStat | null {
+  if (nativeFstat === undefined) {
+    return null;
+  }
+  try {
+    return nativeFstat(descriptor);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The path each open descriptor was opened with. Keyed by a number the
+ * operating system reuses, so an entry is a claim to be checked, not a fact:
+ * see {@link pathOfDescriptor}. It cannot grow past the process's own limit on
+ * open files by much — a reused number overwrites its entry — and is capped
+ * anyway.
+ */
+const openedAs = new Map<number, string>();
+const MAX_REMEMBERED_DESCRIPTORS = 65_536;
+
+function rememberDescriptor(descriptor: number, path: string): void {
+  if (openedAs.size >= MAX_REMEMBERED_DESCRIPTORS && !openedAs.has(descriptor)) {
+    const oldest = openedAs.keys().next();
+    if (oldest.done !== true) {
+      openedAs.delete(oldest.value);
+    }
+  }
+  openedAs.set(descriptor, path);
+}
+
+/**
+ * The real path of the file `descriptor` is open on, or null when it cannot be
+ * told. The remembered path counts only if it still names the same file (same
+ * device and inode) as the descriptor; failing that, Linux will say.
+ */
+function pathOfDescriptor(descriptor: number, open: DescriptorStat): string | null {
+  const remembered = openedAs.get(descriptor);
+  if (remembered !== undefined && nativeStat !== undefined) {
+    try {
+      const named = nativeStat(remembered);
+      if (named.dev === open.dev && named.ino === open.ino) {
+        return remembered;
+      }
+    } catch {
+      // Gone, or renamed since: the claim does not hold.
+    }
+  }
+  if (nativeReadlink !== undefined && process.platform === 'linux') {
+    try {
+      const linked = nativeReadlink(`/proc/self/fd/${String(descriptor)}`);
+      if (linked.startsWith('/') && !linked.endsWith(' (deleted)')) {
+        return linked;
+      }
+    } catch {
+      // No /proc here.
+    }
+  }
+  return null;
+}
+
+/** Windows has no execute bit: `chmod` there only toggles read-only. */
+const EXECUTE_BITS_MEAN_SOMETHING = process.platform !== 'win32';
+
+/**
+ * The directory this process was started in, as the project
+ * {@link isOutsideProject} exempts — see {@link projectRootOf} for when there
+ * is none. Read once, when the interceptor is built: a later `process.chdir()`
+ * by a dependency does not move it.
+ */
+function startDirectory(): string | null {
+  const real = (path: string): string => {
+    try {
+      return nativeRealpath === undefined ? path : nativeRealpath(path);
+    } catch {
+      return path;
+    }
+  };
+  try {
+    return projectRootOf(real(process.cwd()), real(homeDirectory()));
+  } catch {
+    return null; // the working directory has been deleted
+  }
+}
 
 /** True when `path` is a directory on disk (via the uninstrumented `lstat`). */
 function isDirectory(path: string): boolean {
@@ -598,7 +1098,30 @@ function* relativeLeaves(root: string): Iterable<string> {
   }
 }
 
+/**
+ * The last answer of {@link realPathOf}, kept for the length of one call: a
+ * write is resolved once to be judged as a write and again to be judged as a
+ * program, and the system call is most of the cost of either. Dropped when the
+ * next call begins, so a link changed in between is seen.
+ */
+let resolvedPath: string | null = null;
+let resolvedTo: string | null = null;
+
+function forgetResolvedPath(): void {
+  resolvedPath = null;
+}
+
 function realPathOf(path: string): string | null {
+  if (path === resolvedPath) {
+    return resolvedTo;
+  }
+  const real = resolveRealPath(path);
+  resolvedPath = path;
+  resolvedTo = real;
+  return real;
+}
+
+function resolveRealPath(path: string): string | null {
   if (nativeRealpath === undefined) {
     return null;
   }

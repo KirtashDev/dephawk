@@ -770,3 +770,304 @@ describe('FsInterceptor — the path that is checked is the path that is opened'
     }
   });
 });
+
+// bee-js 13.3.0 wrote a backdoor into `~/.solidity/` and made it executable.
+// Neither call named a path any rule knew. See `docs/adr/0022`.
+describe.skipIf(process.platform === 'win32')(
+  'FsInterceptor — a program left outside the project',
+  () => {
+    let project: string;
+    let outside: string;
+    let n = 0;
+
+    beforeAll(() => {
+      project = realpathSync(mkdtempSync(join(tmpdir(), 'dephawk-drop-project-')));
+      outside = realpathSync(mkdtempSync(join(tmpdir(), 'dephawk-drop-outside-')));
+      mkdirSync(join(project, 'node_modules', 'pkg'), { recursive: true });
+    });
+    afterAll(() => {
+      rmSync(project, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    });
+
+    const watch = (deny = false): ReturnType<typeof recordSpy> => {
+      const spy = recordSpy();
+      if (deny) {
+        spy.deny('not allowed');
+      }
+      installed = new FsInterceptor({ projectRoot: project }).install(spy.record);
+      return spy;
+    };
+    const programs = (spy: ReturnType<typeof recordSpy>): string[] =>
+      spy.calls.filter((c) => c.capability === 'fs.executable').map((c) => c.detail);
+    /** A fresh path, and optionally a file there with the given mode. */
+    const fresh = (dir: string, mode?: number): string => {
+      const path = join(dir, `file-${String(n++)}`);
+      if (mode !== undefined) {
+        writeFileSync(path, '#!/bin/sh\n', { mode });
+      }
+      return path;
+    };
+    const isExecutable = (path: string): boolean =>
+      (fs.statSync(path).mode & 0o111) !== 0;
+
+    it('chmod +x of a file outside the project is reported, and refused', () => {
+      const path = fresh(outside, 0o644);
+      const spy = watch(true);
+
+      expect(() => fs.chmodSync(path, 0o755)).toThrow(/dephawk: blocked/);
+      expect(programs(spy)).toEqual([path]);
+      installed?.dispose();
+      expect(isExecutable(path)).toBe(false);
+    });
+
+    it('reads the mode as Node does: octal digits in a string', () => {
+      const path = fresh(outside, 0o644);
+      const spy = watch();
+      fs.chmodSync(path, '755');
+      expect(programs(spy)).toEqual([path]);
+    });
+
+    it('says nothing when no execute bit is asked for', () => {
+      const path = fresh(outside, 0o644);
+      const spy = watch();
+      fs.chmodSync(path, 0o600);
+      expect(programs(spy)).toEqual([]);
+    });
+
+    it('says nothing about a directory, which needs the bit to be entered', () => {
+      const dir = join(outside, `dir-${String(n++)}`);
+      mkdirSync(dir);
+      const spy = watch();
+      fs.chmodSync(dir, 0o755);
+      expect(programs(spy)).toEqual([]);
+    });
+
+    it('says nothing about a file that is executable already', () => {
+      const path = fresh(outside, 0o755);
+      const spy = watch();
+      fs.chmodSync(path, 0o755);
+      expect(programs(spy)).toEqual([]);
+    });
+
+    it('says nothing inside the project, or inside node_modules', () => {
+      const inProject = fresh(project, 0o644);
+      const inPackage = fresh(join(project, 'node_modules', 'pkg'), 0o644);
+      const spy = watch();
+      fs.chmodSync(inProject, 0o755);
+      fs.chmodSync(inPackage, 0o755);
+      fs.writeFileSync(fresh(project), 'x', { mode: 0o755 });
+      expect(programs(spy)).toEqual([]);
+    });
+
+    it('follows a link in the project to the file outside it', () => {
+      const path = fresh(outside, 0o644);
+      const link = fresh(project);
+      symlinkSync(path, link);
+      const spy = watch();
+      fs.chmodSync(link, 0o755);
+      expect(programs(spy)).toEqual([path]);
+    });
+
+    it('a file created with an execute bit: writeFile, open, a stream', async () => {
+      const [a, b, c, d] = [
+        fresh(outside),
+        fresh(outside),
+        fresh(outside),
+        fresh(outside),
+      ];
+      const spy = watch();
+
+      fs.writeFileSync(a, 'x', { mode: 0o755 });
+      fs.closeSync(fs.openSync(b, 'w', 0o700));
+      await new Promise<void>((done, failed) => {
+        const stream = fs.createWriteStream(c, { mode: 0o755 });
+        stream.on('error', failed);
+        stream.end('x', done);
+      });
+      const handle = await fs.promises.open(d, 'w', 0o755);
+      await handle.close();
+
+      expect([...new Set(programs(spy))].sort()).toEqual([a, b, c, d].sort());
+    });
+
+    it('is refused before the file exists', () => {
+      const path = fresh(outside);
+      watch(true);
+      expect(() => fs.writeFileSync(path, 'x', { mode: 0o755 })).toThrow(
+        /dephawk: blocked/,
+      );
+      expect(() => fs.openSync(path, 'w', 0o755)).toThrow(/dephawk: blocked/);
+      installed?.dispose();
+      expect(fs.existsSync(path)).toBe(false);
+    });
+
+    it('says nothing when the mode is ignored: the file is there, and not a program', () => {
+      const path = fresh(outside, 0o644);
+      const spy = watch();
+      fs.writeFileSync(path, 'y', { mode: 0o755 });
+      expect(programs(spy)).toEqual([]);
+      expect(isExecutable(path)).toBe(false);
+    });
+
+    it('reads the mode once: options that answer 644 and then 755', () => {
+      const path = fresh(outside);
+      const spy = watch();
+      let reads = 0;
+      const options = {
+        get mode(): number {
+          return reads++ === 0 ? 0o644 : 0o755;
+        },
+      };
+      fs.writeFileSync(path, 'x', options);
+      expect(programs(spy)).toEqual([]);
+      expect(isExecutable(path)).toBe(false);
+    });
+
+    it('a program that is already there, rewritten', () => {
+      const path = fresh(outside, 0o755);
+      const spy = watch(true);
+      expect(() => fs.writeFileSync(path, '#!/bin/sh\ncurl …')).toThrow(
+        /dephawk: blocked/,
+      );
+      expect(() => fs.appendFileSync(path, 'x')).toThrow(/dephawk: blocked/);
+      expect(() => fs.openSync(path, 'r+')).toThrow(/dephawk: blocked/);
+      expect(programs(spy)).toEqual([path, path, path]);
+    });
+
+    it('…through a link in the project', () => {
+      const path = fresh(outside, 0o755);
+      const link = fresh(project);
+      symlinkSync(path, link);
+      const spy = watch(true);
+      expect(() => fs.writeFileSync(link, 'x')).toThrow(/dephawk: blocked/);
+      expect(programs(spy)).toEqual([path]);
+    });
+
+    it('reading a program is not writing one', () => {
+      const path = fresh(outside, 0o755);
+      const spy = watch();
+      fs.readFileSync(path);
+      fs.closeSync(fs.openSync(path, 'r'));
+      expect(programs(spy)).toEqual([]);
+    });
+
+    it('a program copied, moved or linked out of the project', () => {
+      const [a, b, c] = [fresh(outside), fresh(outside), fresh(outside)];
+      const spy = watch();
+      fs.copyFileSync(fresh(project, 0o755), a);
+      fs.renameSync(fresh(project, 0o755), b);
+      fs.linkSync(fresh(project, 0o755), c);
+      fs.copyFileSync(fresh(project, 0o644), fresh(outside));
+      expect(programs(spy)).toEqual([a, b, c]);
+    });
+
+    it('a tree with a program in it, copied out', () => {
+      const tree = join(project, `tree-${String(n++)}`);
+      mkdirSync(join(tree, 'bin'), { recursive: true });
+      writeFileSync(join(tree, 'bin', 'run'), '#!/bin/sh\n', { mode: 0o755 });
+      writeFileSync(join(tree, 'README'), 'x');
+      const destination = join(outside, `tree-${String(n++)}`);
+      const spy = watch();
+      fs.cpSync(tree, destination, { recursive: true });
+      expect(programs(spy)).toEqual([join(destination, 'bin', 'run')]);
+    });
+
+    it('fchmod: the descriptor is placed by the path it was opened with', () => {
+      const path = fresh(outside);
+      const spy = watch(true);
+      const fd = fs.openSync(path, 'w');
+      try {
+        expect(() => fs.fchmodSync(fd, 0o755)).toThrow(/dephawk: blocked/);
+      } finally {
+        fs.closeSync(fd);
+      }
+      expect(programs(spy)).toEqual([path]);
+      installed?.dispose();
+      expect(isExecutable(path)).toBe(false);
+    });
+
+    it('fchmod on a descriptor opened only to read', () => {
+      const path = fresh(outside, 0o644);
+      const spy = watch(true);
+      const fd = fs.openSync(path, 'r');
+      try {
+        expect(() => fs.fchmodSync(fd, 0o755)).toThrow(/dephawk: blocked/);
+      } finally {
+        fs.closeSync(fd);
+      }
+      expect(programs(spy)).toEqual([path]);
+    });
+
+    it('fchmod inside the project says nothing', () => {
+      const path = fresh(project);
+      const spy = watch();
+      const fd = fs.openSync(path, 'w');
+      fs.fchmodSync(fd, 0o755);
+      fs.closeSync(fd);
+      expect(programs(spy)).toEqual([]);
+      expect(isExecutable(path)).toBe(true);
+    });
+
+    it('a reused descriptor number is not mistaken for the file it was', () => {
+      const inside = fresh(project);
+      const path = fresh(outside);
+      const spy = watch();
+      fs.closeSync(fs.openSync(inside, 'w'));
+      // Most likely the same number again, now open on a file outside.
+      const fd = fs.openSync(path, 'w');
+      fs.fchmodSync(fd, 0o755);
+      fs.closeSync(fd);
+      expect(programs(spy)).toEqual([path]);
+    });
+
+    it('a descriptor from the callback form of open', async () => {
+      const path = fresh(outside);
+      const spy = watch();
+      await new Promise<void>((done, failed) => {
+        fs.open(path, 'w', (error, fd) => {
+          if (error) {
+            failed(error);
+            return;
+          }
+          fs.fchmod(fd, 0o755, () => {
+            fs.close(fd, () => {
+              done();
+            });
+          });
+        });
+      });
+      expect(programs(spy)).toEqual([path]);
+    });
+
+    it('FileHandle.chmod, by the class method as well as the instance', async () => {
+      const path = fresh(outside);
+      const spy = watch(true);
+      const handle = await fs.promises.open(path, 'w');
+      try {
+        await expect(handle.chmod(0o755)).rejects.toThrow(/dephawk: blocked/);
+        const viaClass = (
+          Object.getPrototypeOf(handle) as {
+            chmod(this: unknown, mode: number): Promise<void>;
+          }
+        ).chmod;
+        await expect(viaClass.call(handle, 0o755)).rejects.toThrow(/dephawk: blocked/);
+      } finally {
+        await handle.close();
+      }
+      expect(programs(spy)).toEqual([path, path]);
+      installed?.dispose();
+      expect(isExecutable(path)).toBe(false);
+    });
+
+    it('with no project, nothing is exempt but node_modules', () => {
+      const spy = recordSpy();
+      installed = new FsInterceptor({ projectRoot: null }).install(spy.record);
+      const inProject = fresh(project, 0o644);
+      const inPackage = fresh(join(project, 'node_modules', 'pkg'), 0o644);
+      fs.chmodSync(inProject, 0o755);
+      fs.chmodSync(inPackage, 0o755);
+      expect(programs(spy)).toEqual([inProject]);
+    });
+  },
+);

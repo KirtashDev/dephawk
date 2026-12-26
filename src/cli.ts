@@ -427,6 +427,7 @@ export async function run(argv: readonly string[]): Promise<number> {
     subcommand === 'guard' || subcommand === 'run'
       ? installerProfile({
           command,
+          args: commandArgs,
           env: process.env,
           cwd: process.cwd(),
           home: process.env['HOME'] ?? safeHome(),

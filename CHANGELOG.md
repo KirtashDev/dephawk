@@ -5,6 +5,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **A program left outside the project is reported: `executable-drop`.** The
+  hijacked `bee-js` 13.3.0 wrote a backdoor into `~/.solidity/` and made it
+  executable; neither call named a path any rule knew, and neither left an
+  event. A new capability, `fs.executable`, is reported when a file is made
+  executable — or one that is executable is written into — outside the
+  directory the process started in and outside every `node_modules`: by
+  `chmod`, by `fchmod` or `FileHandle.chmod` on a descriptor, by a creation
+  mode (`open`, `writeFile`, `createWriteStream`), or by copying, moving or
+  linking a file that has the bit already, trees included. From a dependency it
+  is a named technique and, under `--enforce`, refused before the file can be
+  run. Your own code doing it is not a finding
+  ([ADR 0022](docs/adr/0022-a-program-left-outside-the-project.md),
+  issue 97).
+- **`fs.executable` in a policy.** `fs: { executable: ['~/.cache/ms-playwright/'] }`
+  is where a package may leave programs. Browser downloaders (Playwright,
+  Puppeteer, Cypress) do what a dropper does, in their cache directory, and are
+  reported like anyone else; this is their grant. An `fs.write` grant for the
+  same directory does not include it. `dephawk init` drafts it, flagged for
+  review.
+- Four red-team cases (73 now): `drop-program-chmod`, `drop-program-created`,
+  `drop-program-descriptor`, `drop-program-copied`. All hold on Node, Bun and
+  Deno.
+
+### Changed
+
+- **Under `--enforce`, a dependency that downloads a program into a cache
+  directory now needs the grant above.** It already needed one to connect.
+- pnpm's store is recognised where the person installing put it: `--store-dir`,
+  `npm_config_store_dir`, and the `.pnpm-store` pnpm creates at the top of a
+  volume. The store holds packages' executables, so it has to be known for an
+  install to stay quiet.
+
 ## [0.17.4] — 2026-12-26
 
 A security release. Under `--enforce`, a dependency could show dephawk one

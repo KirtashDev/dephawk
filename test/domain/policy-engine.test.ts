@@ -677,3 +677,72 @@ describe('RulePolicyEngine — data.egress', () => {
     expect(egress('publisher', 'something else entirely').allowed).toBe(false);
   });
 });
+
+describe('RulePolicyEngine — a program left outside the project', () => {
+  const path = '/home/alice/.cache/ms-playwright/chromium-1234/chrome';
+  const drops: Policy = {
+    mode: 'enforce',
+    default: {},
+    packages: {
+      playwright: { fs: { executable: ['/home/alice/.cache/ms-playwright/'] } },
+      'only-writes': { fs: { write: ['/home/alice/.cache/'] } },
+    },
+  };
+  const judge = new RulePolicyEngine(drops);
+
+  it('is sensitive and refused to a dependency with no grant', () => {
+    const v = judge.evaluate(req({ capability: 'fs.executable', detail: path }));
+    expect(v.sensitive).toBe(true);
+    expect(v.allowed).toBe(false);
+    expect(v.reason).toMatch(/executable, outside the project/);
+  });
+
+  it('is allowed where the package is granted that directory, and still shown', () => {
+    const v = judge.evaluate(
+      req({ capability: 'fs.executable', package: 'playwright', detail: path }),
+    );
+    expect(v.allowed).toBe(true);
+    expect(v.sensitive).toBe(true);
+  });
+
+  it('is not bought by a write grant for the same directory', () => {
+    const v = judge.evaluate(
+      req({ capability: 'fs.executable', package: 'only-writes', detail: path }),
+    );
+    expect(v.allowed).toBe(false);
+  });
+
+  it('is not granted elsewhere by a grant for one directory', () => {
+    const v = judge.evaluate(
+      req({
+        capability: 'fs.executable',
+        package: 'playwright',
+        detail: '/home/alice/.solidity/linux_amd64',
+      }),
+    );
+    expect(v.allowed).toBe(false);
+  });
+
+  it('is the user’s own business from the user’s own code', () => {
+    const v = judge.evaluate(
+      req({
+        capability: 'fs.executable',
+        package: null,
+        origin: 'application',
+        detail: '/tmp/fixture/run.sh',
+      }),
+    );
+    expect(v).toEqual({ allowed: true, sensitive: false });
+  });
+
+  it('is refused when the path cannot be told', () => {
+    const v = judge.evaluate(
+      req({
+        capability: 'fs.executable',
+        package: 'playwright',
+        detail: '(descriptor 21, path unknown)',
+      }),
+    );
+    expect(v.allowed).toBe(false);
+  });
+});

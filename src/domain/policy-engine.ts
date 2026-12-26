@@ -218,6 +218,11 @@ function detectSensitive(req: CapabilityRequest): boolean {
         isPersistenceTarget(req.detail) ||
         isCrossPackageWrite(req.package, packageOwningPath(req.detail))
       );
+    case 'fs.executable':
+      // Reported only for a path outside the project and every `node_modules`.
+      // From a dependency that is a named technique, caught above; from the
+      // user's own code it is a build or a test, and is not a finding.
+      return false;
     case 'fs.read':
       return isSensitivePath(req.detail);
     case 'env.read':
@@ -371,6 +376,15 @@ function evaluateCapability(
       return pathMatchesAny(req.detail, pkg.fs?.write ?? [])
         ? allow(sensitive)
         : deny(sensitive, `writing sensitive path ${req.detail} is not allowed`);
+    }
+
+    case 'fs.executable': {
+      return pathMatchesAny(req.detail, pkg.fs?.executable ?? [])
+        ? allow(sensitive)
+        : deny(
+            sensitive,
+            `making ${req.detail} executable, outside the project, is not allowed`,
+          );
     }
 
     case 'os.info': {

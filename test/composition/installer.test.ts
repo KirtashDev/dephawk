@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { installerProfile } from '../../src/composition/installer.js';
 
 // A package manager laid out the way they are installed: a file on PATH that
@@ -163,3 +163,66 @@ describe.skipIf(process.platform === 'win32')('installerProfile', () => {
     expect(ask('npm', join(prefix, 'bin'), link)?.projects).toEqual([project, link]);
   });
 });
+
+describe.skipIf(process.platform === 'win32')(
+  'installerProfile — where pnpm keeps its store',
+  () => {
+    // pnpm's store holds every file of every package, executables with their
+    // execute bit. Since a program left outside the project is reported, the
+    // store has to be known wherever the person installing put it.
+    const stores = (
+      extra: { args?: string[]; env?: NodeJS.ProcessEnv } = {},
+    ): readonly string[] =>
+      installerProfile({
+        command: 'pnpm',
+        env: { PATH: join(prefix, 'bin'), ...extra.env },
+        cwd: project,
+        home: join(base, 'home'),
+        registries: ['registry.npmjs.org'],
+        ...(extra.args === undefined ? {} : { args: extra.args }),
+      })?.stores ?? [];
+
+    it('one named on the command line, either way of writing it', () => {
+      expect(stores({ args: ['install', '--store-dir', '/mnt/big/store'] })).toContain(
+        '/mnt/big/store',
+      );
+      expect(stores({ args: ['install', '--store-dir=/mnt/big/store'] })).toContain(
+        '/mnt/big/store',
+      );
+      expect(stores({ args: ['install', '--store-dir', 'local-store'] })).toContain(
+        join(project, 'local-store'),
+      );
+    });
+
+    it('not one that comes after --, which is somebody else’s argument', () => {
+      expect(
+        stores({ args: ['exec', '--', 'tool', '--store-dir', '/elsewhere'] }),
+      ).not.toContain('/elsewhere');
+    });
+
+    it('one named in the environment', () => {
+      expect(stores({ env: { npm_config_store_dir: '/mnt/env/store' } })).toContain(
+        '/mnt/env/store',
+      );
+    });
+
+    it('the one pnpm makes at the top of another volume: above the project', () => {
+      const found = stores();
+      expect(found).toContain(join(project, '.pnpm-store'));
+      expect(found).toContain(join(dirname(project), '.pnpm-store'));
+      expect(found).toContain('/.pnpm-store');
+    });
+
+    it('npm has no such thing', () => {
+      const npm = installerProfile({
+        command: 'npm',
+        args: ['ci', '--store-dir', '/mnt/big/store'],
+        env: { PATH: join(prefix, 'bin') },
+        cwd: project,
+        home: join(base, 'home'),
+        registries: ['registry.npmjs.org'],
+      });
+      expect(npm?.stores).toEqual([join(base, 'home', '.npm')]);
+    });
+  },
+);
