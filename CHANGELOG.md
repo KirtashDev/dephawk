@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.17.3] — 2026-12-26
+
+`guard --enforce` with a real `~/.npmrc`: npm may send its own token to its
+own registry, and a registry on this machine is a registry. Found by running
+0.17.2 the way a person who publishes packages would.
+
 ### Fixed
 
 - **`guard --enforce` no longer stops npm sending its own token to its own
