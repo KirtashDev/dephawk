@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.17.4] — 2026-12-26
+
+A security release. Under `--enforce`, a dependency could show dephawk one
+path, host or command and give Node another, and nothing was reported. Found by
+the first run of the daily threat watch, which now has a page of its own.
+
 ### Security
 
 - **The argument dephawk checked was not always the argument Node used.** An
