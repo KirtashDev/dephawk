@@ -545,6 +545,37 @@ describe('detectTechnique — the 0.13 techniques', () => {
   });
 });
 
+describe('request catchers — where a probe sends what it found', () => {
+  it('names the catcher MAL-2026-22230 posted a package.json to, and its kind', () => {
+    for (const host of [
+      'https://sniff.requestcatcher.com/test1',
+      'https://abc.requestbin.com/',
+      'https://x.free.beeceptor.com/hook',
+      'abc123.oast.fun:443',
+      'https://abc123.oastify.com/',
+      'abc123.burpcollaborator.net',
+      'https://abc123.interact.sh/',
+      'abc.dnslog.cn',
+      'x.ceye.io',
+    ]) {
+      expect(isDeadDropHost(host), host).toBe(true);
+      expect(detectTechnique('net.connect', host), host).toBe('dead-drop-c2');
+    }
+  });
+
+  it('names a DNS lookup under one, which is all an out-of-band probe needs', () => {
+    expect(detectTechnique('net.resolve', 'build-host-7.abc123.oast.fun')).toBe(
+      'dead-drop-c2',
+    );
+  });
+
+  it('does not match a name that merely contains one', () => {
+    expect(isDeadDropHost('https://myrequestcatcher.com.example.org/')).toBe(false);
+    expect(isDeadDropHost('https://notoast.fun.example/')).toBe(false);
+    expect(isDeadDropHost('toast.fun:443')).toBe(false);
+  });
+});
+
 describe('isDetachedProcess — the survive-the-install spawn', () => {
   it('flags a dependency detaching a child, not the application', () => {
     const detail = 'node payload.js [detached, stdio dropped]';

@@ -15,6 +15,7 @@ import {
   restoreWorkerOptions,
   type MonitoringEnv,
 } from './monitored-env.js';
+import { settleBag, settleStrings, settleUrl, toText } from './settle.js';
 
 export interface WorkerInterceptorOptions {
   /** Environment to snapshot monitoring from. Defaults to `process.env`. */
@@ -82,6 +83,7 @@ export class WorkerInterceptor implements CapabilityInterceptor {
 
     class PatchedWorker extends OriginalWorker {
       constructor(...args: unknown[]) {
+        settleWorkerArguments(args);
         const restored = reattach(args, monitoring, preload);
         const detail = describeWorker(args, restored);
         const decision = report(record, 'process.spawn', detail);
@@ -209,6 +211,41 @@ function preloadTarget(
   } catch {
     return target;
   }
+}
+
+/**
+ * Settle a `new Worker(file, options)` call in place. The options decide
+ * whether the first argument is a file or source text, and carry the `execArgv`
+ * and `env` monitoring is put back into: options that answered one way while
+ * that was done and another when the worker started would start it unwatched.
+ * See {@link import('./settle.js')}.
+ */
+function settleWorkerArguments(args: unknown[]): void {
+  if (args.length > 0) {
+    args[0] = settleUrl(args[0]);
+  }
+  const given = args[1];
+  if (!isObject(given) || Array.isArray(given)) {
+    return;
+  }
+  const options = settleBag(given) as Record<string, unknown>;
+  for (const list of ['execArgv', 'argv']) {
+    if (Array.isArray(options[list])) {
+      options[list] = settleStrings(options[list]);
+    }
+  }
+  const env = options['env'];
+  if (isObject(env) && env !== process.env) {
+    const settled = settleBag(env) as Record<string, unknown>;
+    for (const name of Object.keys(settled)) {
+      const value = settled[name];
+      if (value !== undefined && typeof value !== 'string') {
+        settled[name] = toText(value);
+      }
+    }
+    options['env'] = settled;
+  }
+  args[1] = options;
 }
 
 function describeWorker(args: readonly unknown[], restored: readonly string[]): string {

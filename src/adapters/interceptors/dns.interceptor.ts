@@ -10,6 +10,7 @@ import {
   loadBuiltin,
 } from './support.js';
 import { inspectHostname } from './egress.interceptor.js';
+import { settleList } from './settle.js';
 
 const dns = loadBuiltin('node:dns');
 
@@ -122,6 +123,8 @@ export class DnsInterceptor implements CapabilityInterceptor {
           if (inRuntimeInternals()) {
             return (original as (...a: unknown[]) => unknown).apply(this, args);
           }
+          // The list as it is now, so the resolvers checked are the ones set.
+          args[0] = settleList(args[0]);
           const servers = Array.isArray(args[0])
             ? args[0].filter((s): s is string => typeof s === 'string')
             : [];

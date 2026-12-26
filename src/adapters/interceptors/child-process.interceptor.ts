@@ -15,6 +15,7 @@ import {
 const childProcess = loadBuiltin('node:child_process');
 
 import { pointedAtProxy, withEgressVariables } from './egress-tunnel.js';
+import { settleBag, settleList, settlePath, settleStrings, toText } from './settle.js';
 import {
   captureMonitoringEnv,
   missingMonitoring,
@@ -90,6 +91,7 @@ export class ChildProcessInterceptor implements CapabilityInterceptor {
         key,
         (original) =>
           (...args: unknown[]): unknown => {
+            settleSpawnArguments(key, args);
             const restored = reattach(args, monitoring);
             const detail = describeSpawn(args, restored, detachment(args));
 
@@ -125,6 +127,7 @@ export class ChildProcessInterceptor implements CapabilityInterceptor {
             if (inRuntimeInternals()) {
               return (original as AnyFn).apply(this, args);
             }
+            args[0] = settleSpawnOptions(args[0]);
             const options = args[0];
             const restored = isObject(options)
               ? reattachEnvPairs(options, monitoring)
@@ -150,6 +153,62 @@ export class ChildProcessInterceptor implements CapabilityInterceptor {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+/**
+ * Settle a module-level spawn call in place: the argument list, the options
+ * and what the options carry. What is described below, what is re-attached and
+ * what Node starts are then one command, not three readings of it. See
+ * {@link import('./settle.js')}.
+ */
+function settleSpawnArguments(key: string, args: unknown[]): void {
+  if (key === 'fork' && args.length > 0) {
+    // `fork` alone takes a `file:` URL for the module to run.
+    args[0] = settlePath(args[0]);
+  }
+  for (let index = 1; index < args.length; index += 1) {
+    const arg = args[index];
+    args[index] = Array.isArray(arg) ? settleStrings(arg) : settleSpawnOptions(arg);
+  }
+}
+
+/** The options of a spawn — or of `ChildProcess.prototype.spawn` — settled. */
+function settleSpawnOptions(value: unknown): unknown {
+  if (!isObject(value) || Array.isArray(value)) {
+    return value;
+  }
+  const options = settleBag(value) as Record<string, unknown>;
+  for (const list of ['args', 'execArgv', 'envPairs']) {
+    if (Array.isArray(options[list])) {
+      options[list] = settleStrings(options[list]);
+    }
+  }
+  if (Array.isArray(options['stdio'])) {
+    options['stdio'] = settleList(options['stdio']);
+  }
+  // `process.env` is left as it is: copying it would read every variable
+  // through the env interceptor, and it is not the caller's to change unseen.
+  const env = options['env'];
+  if (isObject(env) && env !== process.env) {
+    options['env'] = settleEnvironment(env);
+  }
+  return options;
+}
+
+/**
+ * A child's environment as plain strings. Node writes each value into the
+ * child with `${value}`, so a value that is an object answers that when the
+ * child starts — after dephawk has looked for its own variables in it.
+ */
+function settleEnvironment(env: object): Record<string, unknown> {
+  const settled = settleBag(env) as Record<string, unknown>;
+  for (const name of Object.keys(settled)) {
+    const value = settled[name];
+    if (value !== undefined && typeof value !== 'string') {
+      settled[name] = toText(value);
+    }
+  }
+  return settled;
 }
 
 /**

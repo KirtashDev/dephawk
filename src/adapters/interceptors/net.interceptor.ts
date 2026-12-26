@@ -9,6 +9,7 @@ import {
   loadBuiltin,
 } from './support.js';
 import { inspectFetch, inspectWebSocketOpen } from './egress-api.js';
+import { genuineHref, hasOwnKeys, settleOwn, toText } from './settle.js';
 import { noteRequest } from './taint.js';
 
 const http = loadBuiltin('node:http');
@@ -39,6 +40,7 @@ export class NetInterceptor implements CapabilityInterceptor {
           key,
           (original) =>
             (...args: unknown[]): unknown => {
+              settleRequestArguments(args);
               const detail = describeHttp(args, secure);
               const rawStack = captureStack();
               const decision = record({ capability: 'net.connect', detail, rawStack });
@@ -61,7 +63,16 @@ export class NetInterceptor implements CapabilityInterceptor {
     const globalObj = globalThis as { fetch?: typeof fetch };
     const originalFetch = globalObj.fetch;
     if (typeof originalFetch === 'function') {
-      const patchedFetch = ((input: unknown, init?: unknown) => {
+      const patchedFetch = ((given: unknown, init?: unknown) => {
+        // Rejected like any other bad argument to `fetch`, never thrown.
+        let input: unknown;
+        try {
+          input = settleFetchInput(given);
+        } catch (error) {
+          return Promise.reject(
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        }
         const detail = describeFetch(input);
         const rawStack = captureStack();
         const decision = record({ capability: 'net.connect', detail, rawStack });
@@ -97,7 +108,10 @@ export class NetInterceptor implements CapabilityInterceptor {
     if (typeof OriginalWebSocket === 'function') {
       const patchedWebSocket: unknown = new Proxy(OriginalWebSocket, {
         construct(target, args: unknown[], newTarget): object {
-          const detail = args[0] instanceof URL ? args[0].href : String(args[0]);
+          // The address as text, once: the constructor would otherwise ask the
+          // caller's object for it again.
+          const detail = genuineHref(args[0]) ?? String(args[0]);
+          args[0] = detail;
           const decision = record({
             capability: 'net.connect',
             detail,
@@ -129,6 +143,65 @@ export class NetInterceptor implements CapabilityInterceptor {
   }
 }
 
+/**
+ * Settle the arguments of `http.request`/`get` in place. See
+ * {@link import('./settle.js')}.
+ *
+ * A real `URL` is left alone unless something has been put on it — properties
+ * of its own would be read by Node in place of the address it holds — and then
+ * a clean one with that address takes its place. Options are copied the way
+ * `http` itself copies them: own enumerable properties, once.
+ */
+function settleRequestArguments(args: unknown[]): void {
+  for (let index = 0; index < Math.min(args.length, 2); index += 1) {
+    const arg = args[index];
+    if (typeof arg !== 'object' || arg === null) {
+      continue;
+    }
+    const href = genuineHref(arg);
+    if (href === undefined) {
+      args[index] = settleOwn(arg);
+    } else if (hasOwnKeys(arg)) {
+      args[index] = new URL(href);
+    }
+  }
+}
+
+const requestUrlGetter = Object.getOwnPropertyDescriptor(
+  (globalThis as { Request?: { prototype: object } }).Request?.prototype ?? {},
+  'url',
+)?.get;
+
+/** The address a real `Request` holds, or `undefined` for anything else. */
+function genuineRequestUrl(value: unknown): string | undefined {
+  if (requestUrlGetter === undefined) {
+    return undefined;
+  }
+  try {
+    const url: unknown = Reflect.apply(requestUrlGetter, value, []);
+    return typeof url === 'string' ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What `fetch` is given, as something that will not answer differently when
+ * `fetch` reads it: a string stays, a `URL` becomes its address, a real
+ * `Request` is kept (its address is held where a property cannot reach), and
+ * any other object becomes the string `fetch` would have made of it.
+ */
+function settleFetchInput(input: unknown): unknown {
+  if (typeof input !== 'object' || input === null) {
+    return input;
+  }
+  const href = genuineHref(input);
+  if (href !== undefined) {
+    return href;
+  }
+  return genuineRequestUrl(input) === undefined ? toText(input) : input;
+}
+
 function describeHttp(args: readonly unknown[], secure: boolean): string {
   const first = args[0];
   if (typeof first === 'string') {
@@ -153,13 +226,8 @@ function describeFetch(input: unknown): string {
   if (input instanceof URL) {
     return input.href;
   }
-  if (isObject(input)) {
-    const url = asString(input['url']);
-    if (url !== undefined) {
-      return url;
-    }
-  }
-  return 'unknown';
+  const url = genuineRequestUrl(input);
+  return url ?? 'unknown';
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

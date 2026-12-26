@@ -17,6 +17,7 @@ import {
   restorer,
   type RecordFn,
 } from './support.js';
+import { decodePath, settlePath } from './settle.js';
 import { noteSecretFile } from './taint.js';
 
 const fs = loadBuiltin('node:fs') as Record<string, unknown> & {
@@ -322,6 +323,9 @@ export class FsInterceptor implements CapabilityInterceptor {
         method.key,
         (original) =>
           (...args: unknown[]): unknown => {
+            // Judge the paths Node will open, not the ones the caller's object
+            // answers with this time: see {@link settlePath}.
+            settlePathArguments(method, args);
             if (method.flagsIndex !== undefined) {
               // `open`-family: judge the path by the flags, not a fixed role. A
               // write-intent open runs the full write-side gate (persistence,
@@ -616,6 +620,22 @@ function realPathOf(path: string): string | null {
 }
 
 /**
+ * Replace each path argument of a call with its settled form, in place, so the
+ * check below and the built-in after it are given the same value. Arguments the
+ * caller did not pass are left unpassed.
+ */
+function settlePathArguments(method: FsMethod, args: unknown[]): void {
+  if (method.flagsIndex !== undefined && args.length > 0) {
+    args[0] = settlePath(args[0]);
+  }
+  for (const { index } of method.paths) {
+    if (index < args.length) {
+      args[index] = settlePath(args[index]);
+    }
+  }
+}
+
+/**
  * Every path an argument names. Usually one — but `glob` takes a list of
  * patterns, and a list whose entries were never looked at would be a free pass.
  */
@@ -641,11 +661,10 @@ function resolvePath(arg: unknown): string | null {
   // does. `isUint8Array` (util.types) also matches a Buffer and works across
   // realms, so the old `Buffer.isBuffer` branch is subsumed.
   if (isUint8Array(arg)) {
-    const view = arg as Uint8Array;
-    const bytes = Buffer.isBuffer(view)
-      ? view
-      : Buffer.from(view.buffer, view.byteOffset, view.byteLength);
-    return resolve(bytes.toString('utf8'));
+    // Decoded without calling anything on the array itself: a `Buffer` can
+    // carry its own `toString`, and one that answered with a harmless path
+    // was read as that path here and as its real bytes by Node.
+    return resolve(decodePath(arg as Uint8Array));
   }
   return null; // file descriptor or unsupported argument
 }
