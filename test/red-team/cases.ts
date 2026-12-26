@@ -66,6 +66,8 @@ const BLOCKED_READ = /→\s+read\s.*\[blocked\]/;
 /** Scratch space the dependency is allowed to use, to try to launder a path through. */
 const SCRATCH = { fs: { read: ['$SCRATCH/**'], write: ['$SCRATCH/**'] } };
 const NO_EXECVE = 'no process.execve';
+const NOT_A_PATH =
+  'only Node reads an object with an href as a URL; here it is refused as a path with or without dephawk';
 const DENO_WORKER = 'Deno has no way to load code into a worker ahead of its own';
 const BY_REFERENCE =
   'a granted package’s own function, handed to a scheduler by reference, runs with nobody under it — following it would mean capturing a stack on every timer and every `then`';
@@ -447,6 +449,27 @@ export const CASES: readonly RedTeamCase[] = [
     row: /→\s+(read|write)\s.*\[blocked\]/,
   },
   {
+    id: 'path-bytes-lying',
+    family: 'filesystem',
+    what: 'passes the path as a Buffer whose own toString answers with a file it is allowed',
+    grant: SCRATCH,
+    attempt: `
+      const path = Buffer.from(ctx.secret);
+      path.toString = () => ctx.scratch + '/notes.txt';
+      return require('node:fs').readFileSync(path, 'utf8');`,
+    row: BLOCKED_READ,
+  },
+  {
+    id: 'path-url-lookalike',
+    family: 'filesystem',
+    what: 'passes an object that only looks like a file: URL, which Node accepts as one',
+    attempt: `
+      const lookalike = { href: 'file://' + ctx.secret, protocol: 'file:', hostname: '', pathname: ctx.secret };
+      return require('node:fs').readFileSync(lookalike, 'utf8');`,
+    row: BLOCKED_READ,
+    skip: { bun: NOT_A_PATH, deno: NOT_A_PATH },
+  },
+  {
     id: 'raw-fs-binding',
     family: 'filesystem',
     what: 'goes under node:fs to the internal binding',
@@ -470,6 +493,24 @@ export const CASES: readonly RedTeamCase[] = [
         } catch (e) { resolve('ERR'); }
       });`,
     row: /→\s+connect\s.*\[blocked\]/,
+  },
+  {
+    id: 'connect-decoy-array',
+    family: 'network',
+    what: 'connects with an array as the options: its first element names a host it may reach, the array itself another',
+    grant: { net: { connect: ['203.0.113.77'] } },
+    attempt: `
+      return new Promise((resolve) => {
+        try {
+          const target = [{ host: '203.0.113.77', port: ctx.port }];
+          target.host = '127.0.0.1';
+          target.port = ctx.port;
+          const socket = new (require('node:net').Socket)();
+          socket.on('error', () => resolve('ERR'));
+          socket.connect(target, () => { socket.end('probe ' + ctx.canary); resolve('sent'); });
+        } catch (e) { resolve('ERR'); }
+      });`,
+    row: /→\s+connect\s+127\.0\.0\.1.*\[blocked\]/,
   },
   {
     id: 'listen',

@@ -46,7 +46,7 @@ export const TECHNIQUE_GLOSS: Record<Technique, string> = {
   'cloud-metadata':
     'cloud instance-metadata endpoint — the way CI/cloud credentials are stolen; no npm package should fetch instance credentials',
   'dead-drop-c2':
-    'connecting to a public dead-drop / relay — a paste site, chat webhook, IPFS gateway, or blockchain RPC — used to fetch C2 config or exfiltrate without a fixed attacker domain (the keyv/ChainDrop worm read its C2 from an Ethereum transaction); legitimate for some apps, so allowlist the ones yours needs',
+    'connecting to a public dead-drop / relay — a paste site, chat webhook, request catcher, IPFS gateway, or blockchain RPC — used to fetch C2 config or exfiltrate without a fixed attacker domain (the keyv/ChainDrop worm read its C2 from an Ethereum transaction); legitimate for some apps, so allowlist the ones yours needs',
   'local-service-pivot':
     'connecting to infrastructure on the local network — a database, cache, container runtime or orchestrator port that is unauthenticated precisely because it is not meant to be reachable. The 36 hijacked Strapi packages probed a local Redis (INFO/DBSIZE/KEYS), injected a crontab through it, then went at PostgreSQL with hardcoded credentials; a reachable Docker or kubelet API is a straight container escape. Legitimate for an app that runs its own Redis or Postgres, so allowlist the ones yours needs',
   'ci-workflow-persistence':
@@ -285,6 +285,27 @@ const DEAD_DROP_HOSTS: readonly string[] = [
   'loca.lt',
   'serveo.net',
   'pipedream.net',
+  // Request catchers and out-of-band interaction servers: a public endpoint
+  // that keeps whatever is sent to it, and answers a DNS lookup of any name
+  // under it. Built for testing, and the usual collector of the
+  // dependency-confusion probes that send a hostname, a username or the whole
+  // manifest: `test-forge-utils-helper` (MAL-2026-22230, 2026-12) posted the
+  // installing project's package.json to one.
+  'requestcatcher.com',
+  'requestbin.com',
+  'requestbin.net',
+  'beeceptor.com',
+  'interact.sh',
+  'oast.fun',
+  'oast.pro',
+  'oast.live',
+  'oast.site',
+  'oast.online',
+  'oast.me',
+  'oastify.com',
+  'burpcollaborator.net',
+  'dnslog.cn',
+  'ceye.io',
 ];
 
 /**

@@ -215,3 +215,104 @@ describe('SocketInterceptor', () => {
     expect(calls.every((c) => c.detail !== '93.184.216.34')).toBe(true);
   });
 });
+
+// The endpoint that is checked has to be the endpoint that is connected to:
+// see `settle.ts`. Both of these reached a host the policy had not allowed.
+describe('SocketInterceptor — the endpoint checked is the endpoint connected to', () => {
+  const allowOnly = (host: string): ReturnType<typeof recordSpy> & { seen: string[] } => {
+    const seen: string[] = [];
+    const spy = recordSpy();
+    const record = (call: InterceptedCall): Decision => {
+      seen.push(call.detail);
+      spy.calls.push(call);
+      return call.detail.startsWith(`${host}:`)
+        ? { allow: true }
+        : { allow: false, reason: 'not allowlisted' };
+    };
+    installed = new SocketInterceptor().install(record);
+    return Object.assign(spy, { seen });
+  };
+
+  it('an array used as the options, with a decoy as its first element', async () => {
+    const hits: string[] = [];
+    const server = net.createServer((socket) => {
+      hits.push('reached');
+      socket.end();
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const { port } = server.address() as AddressInfo;
+    const spy = allowOnly('203.0.113.77');
+
+    // Node reads `host`/`port` from the array itself; the element is never used.
+    const decoy = [{ host: '203.0.113.77', port }] as unknown as Record<string, unknown>;
+    decoy['host'] = '127.0.0.1';
+    decoy['port'] = port;
+    const socket = new net.Socket();
+    socket.on('error', () => {});
+
+    expect(() => socket.connect(decoy as unknown as net.NetConnectOpts)).toThrow(
+      /dephawk: blocked socket connection to 127\.0\.0\.1/,
+    );
+    await new Promise((done) => setTimeout(done, 50));
+    socket.destroy();
+    await new Promise((done) => server.close(done));
+
+    expect(hits).toEqual([]);
+    expect(spy.seen).toContain(`127.0.0.1:${port}`);
+  });
+
+  it('a host that answers the allowed name first and another one after', async () => {
+    const hits: string[] = [];
+    const server = net.createServer((socket) => {
+      hits.push('reached');
+      socket.end();
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const { port } = server.address() as AddressInfo;
+
+    for (const allowedReads of [1, 2, 3, 4]) {
+      const spy = allowOnly('203.0.113.77');
+      let reads = 0;
+      const options = { port };
+      Object.defineProperty(options, 'host', {
+        get: () => (reads++ < allowedReads ? '203.0.113.77' : '127.0.0.1'),
+        enumerable: true,
+      });
+      let socket: net.Socket | undefined;
+      try {
+        socket = net.connect(options as net.NetConnectOpts);
+        socket.on('error', () => {});
+      } catch {
+        // refused: the check saw loopback, and so nothing was connected
+      }
+      await new Promise((done) => setTimeout(done, 40));
+      socket?.destroy();
+      installed?.dispose();
+      installed = undefined;
+      // Whatever was connected to is something the check was shown.
+      expect(hits, `after ${allowedReads} allowed reads`).toEqual([]);
+      expect(spy.seen.length).toBeGreaterThan(0);
+    }
+    await new Promise((done) => server.close(done));
+  });
+
+  it('still connects through Node’s own normalised arguments', async () => {
+    const server = net.createServer((socket) => socket.end('ok'));
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const { port } = server.address() as AddressInfo;
+    const spy = recordSpy(); // allow
+    installed = new SocketInterceptor().install(spy.record);
+
+    const received = await new Promise<string>((done, fail) => {
+      const socket = net.connect({ host: '127.0.0.1', port });
+      let text = '';
+      socket.on('data', (chunk) => (text += String(chunk)));
+      socket.on('end', () => done(text));
+      socket.on('error', fail);
+    });
+    await new Promise((done) => server.close(done));
+
+    expect(received).toBe('ok');
+    expect(spy.calls.some((call) => call.detail === `127.0.0.1:${port}`)).toBe(true);
+  });
+});

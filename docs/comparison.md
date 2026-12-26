@@ -73,7 +73,7 @@ reference — is closed in LavaMoat and declared open in dephawk.
 
 The same idea as dephawk — intercept the APIs, permissions per module. From its
 npm page it is at an early stage. dephawk covers three runtimes and publishes
-66 red-team cases with their outcome on each; there is nothing comparable to
+69 red-team cases with their outcome on each; there is nothing comparable to
 set those against.
 
 ## Runtime permissions — `node --permission`, Deno's flags

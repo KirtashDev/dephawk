@@ -118,6 +118,30 @@ describe('DnsInterceptor — setServers (the DNS-tunnel setup step)', () => {
     expect(details).toContain('8.8.8.8');
   });
 
+  it('sets the servers it was shown, when an element changes between reads', () => {
+    const spy = recordSpy();
+    installed = new DnsInterceptor().install(spy.record);
+    const servers = ['1.1.1.1'];
+    let reads = 0;
+    Object.defineProperty(servers, 0, {
+      get: () => (reads++ === 0 ? '1.1.1.1' : '9.9.9.9'),
+      enumerable: true,
+    });
+
+    const resolver = new dns.Resolver();
+    const before = resolver.getServers();
+    let set: string[];
+    try {
+      resolver.setServers(servers);
+      set = resolver.getServers();
+    } finally {
+      resolver.setServers(before);
+    }
+
+    expect(spy.calls.map((call) => call.detail)).toContain('1.1.1.1');
+    expect(set).toEqual(['1.1.1.1']);
+  });
+
   it('refuses the redirect in enforce mode, so the resolver keeps its servers', () => {
     const spy = recordSpy();
     spy.deny('not in the allowlist');

@@ -91,3 +91,82 @@ describe('NetInterceptor lifecycle', () => {
     expect(http.request).toBe(patched);
   });
 });
+
+// What is described has to be what is requested: see `settle.ts`.
+describe('NetInterceptor — the request described is the request made', () => {
+  it('copies http options once, so a getter cannot answer twice', () => {
+    const spy = recordSpy();
+    installed = new NetInterceptor().install(spy.record);
+    let reads = 0;
+    const options = { path: '/x' };
+    Object.defineProperty(options, 'hostname', {
+      get: () => (reads++ === 0 ? 'shown.invalid' : 'other.invalid'),
+      enumerable: true,
+    });
+
+    http.request(options as http.RequestOptions);
+
+    const given = httpCalls[0]?.[0] as { hostname: string };
+    expect(spy.last?.detail).toBe('http://shown.invalid/x');
+    expect(given.hostname).toBe('shown.invalid');
+    expect(given.hostname).toBe('shown.invalid');
+    expect(given).not.toBe(options);
+  });
+
+  it('leaves a clean URL alone and replaces one that has been written on', () => {
+    const spy = recordSpy();
+    installed = new NetInterceptor().install(spy.record);
+
+    const clean = new URL('http://clean.invalid/a');
+    http.request(clean);
+    expect(httpCalls[0]?.[0]).toBe(clean);
+
+    const written = new URL('http://real.invalid/a');
+    Object.defineProperty(written, 'hostname', { value: 'other.invalid' });
+    http.request(written);
+
+    const given = httpCalls[1]?.[0] as URL;
+    expect(spy.last?.detail).toBe('http://real.invalid/a');
+    expect(given).not.toBe(written);
+    expect(given.hostname).toBe('real.invalid');
+  });
+
+  it('gives fetch the string it described, not the object that produced it', async () => {
+    const spy = recordSpy();
+    installed = new NetInterceptor().install(spy.record);
+    let reads = 0;
+    const input = {
+      url: 'https://shown.invalid/',
+      toString: () =>
+        reads++ === 0 ? 'https://first.invalid/' : 'https://second.invalid/',
+    };
+
+    await globalThis.fetch(input as unknown as string);
+
+    expect(spy.last?.detail).toBe('https://first.invalid/');
+    expect(fetchCalls[0]?.[0]).toBe('https://first.invalid/');
+  });
+
+  it('gives fetch the address of a URL as text', async () => {
+    const spy = recordSpy();
+    installed = new NetInterceptor().install(spy.record);
+    const url = new URL('https://real.invalid/a');
+    Object.defineProperty(url, 'href', { value: 'https://shown.invalid/' });
+
+    await globalThis.fetch(url);
+
+    expect(spy.last?.detail).toBe('https://real.invalid/a');
+    expect(fetchCalls[0]?.[0]).toBe('https://real.invalid/a');
+  });
+
+  it('keeps a real Request, and describes it by the address it holds', async () => {
+    const spy = recordSpy();
+    installed = new NetInterceptor().install(spy.record);
+    const request = new Request('https://real.invalid/r');
+
+    await globalThis.fetch(request);
+
+    expect(spy.last?.detail).toBe('https://real.invalid/r');
+    expect(fetchCalls[0]?.[0]).toBe(request);
+  });
+});

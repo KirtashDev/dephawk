@@ -16,6 +16,7 @@ import { runWithCauses } from '../attribution/scheduling-context.js';
 import { datagramHandle } from './egress-core.js';
 import { inspectDatagram } from './egress.interceptor.js';
 import { egressEndpoint, egressRefusal, goesThroughProxy } from './egress-tunnel.js';
+import { settleAsBag, settleBag, settleList, toText } from './settle.js';
 import { noteDatagramSender, noteHandle, noteSocket } from './taint.js';
 
 const net = loadBuiltin('node:net');
@@ -97,6 +98,9 @@ export class SocketInterceptor implements CapabilityInterceptor {
       key,
       (original) =>
         function (this: unknown, ...args: unknown[]): unknown {
+          if (watchResolved) {
+            settleConnectArguments(args);
+          }
           const detail = describe(args);
           const rawStack = captureStack();
           // A datagram sent on a socket that is not bound yet is queued, and
@@ -285,6 +289,69 @@ function guardResolver(args: unknown[], declaredDetail: string, record: RecordFn
   // `Socket.prototype.connect` a normalised array carrying a hidden marker
   // symbol, and rebuilding that array would drop it (→ `ERR_MISSING_ARGS`).
   container[0] = { ...(options as Record<string, unknown>), lookup: wrapped };
+}
+
+/**
+ * The symbol Node puts on arguments it has already normalised for
+ * `Socket.prototype.connect`. Only an array carrying it is read as
+ * `[options, callback]`; any other array is read as an options object. Taken
+ * from `net._normalizeArgs`, which `tls` uses for the same purpose; `undefined`
+ * on a runtime that has no such function.
+ */
+const NORMALISED_MARK: symbol | undefined = (() => {
+  try {
+    const normalise = (net as { _normalizeArgs?: (args: unknown[]) => object })
+      ._normalizeArgs;
+    return normalise === undefined
+      ? undefined
+      : Object.getOwnPropertySymbols(normalise([{}]))[0];
+  } catch {
+    return undefined;
+  }
+})();
+
+/**
+ * Settle a `Socket.prototype.connect` call in place, so that the endpoint
+ * described and checked below is the one Node connects to. See
+ * {@link import('./settle.js')}.
+ *
+ * The shape is decided the way Node decides it. An array is the normalised
+ * `[options, callback]` only when it carries Node's mark; without it Node reads
+ * the array itself as the options, and so must this — `connect([decoy])` with
+ * `host` and `port` set on the array used to be described by the decoy and
+ * connected by the array.
+ */
+function settleConnectArguments(args: unknown[]): void {
+  const first = args[0];
+  if (Array.isArray(first)) {
+    const marked =
+      NORMALISED_MARK === undefined ||
+      (first as unknown as Record<symbol, unknown>)[NORMALISED_MARK] === true;
+    if (marked) {
+      const container = settleList(first) as unknown[];
+      if (container.length > 0) {
+        container[0] = settleEndpoint(settleBag(container[0]));
+      }
+      args[0] = container;
+      return;
+    }
+  }
+  if (typeof first === 'object' && first !== null) {
+    args[0] = settleEndpoint(settleAsBag(first));
+  }
+}
+
+/** A connect target whose host is the text Node would make of it. */
+function settleEndpoint(options: unknown): unknown {
+  if (isObject(options)) {
+    for (const name of ['host', 'hostname', 'path']) {
+      const value = options[name];
+      if (value !== undefined && value !== null && typeof value !== 'string') {
+        options[name] = toText(value);
+      }
+    }
+  }
+  return options;
 }
 
 /** The host and port a `Socket.prototype.connect` call names; `null` for a path. */

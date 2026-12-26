@@ -25,7 +25,7 @@ You do not need to know the codebase for the first three.
 - **Send a real-world attack.** A description of what a published package
   actually did — which API, which path, which host — is worth more than a
   feature request. There is an issue template for it.
-- **Find a way past it.** The [red-team matrix](docs/red-team.md) is 66 attempts
+- **Find a way past it.** The [red-team matrix](docs/red-team.md) is 69 attempts
   with their outcome. A 67th that holds is a test; one that does not is a
   security report — see [`SECURITY.md`](./SECURITY.md) for how to send it
   privately. Either way it ends up in the matrix with your name on the commit.
@@ -108,8 +108,16 @@ action/run.sh    its body, so the logic is readable and runnable outside Actions
 5. Run `npm run bench` before and after if the hook sits on a path a
    dependency calls in a loop. See [`docs/benchmarks.md`](docs/benchmarks.md).
 
-Two rules an interceptor must not break (see
-[`docs/adr/0008`](docs/adr/0008-interceptor-surfaces-and-teardown.md)):
+Three rules an interceptor must not break (see
+[`docs/adr/0008`](docs/adr/0008-interceptor-surfaces-and-teardown.md) and
+[`0021`](docs/adr/0021-settle-arguments-before-judging-them.md)):
+
+- **Settle an argument before you look at it, and pass the settled one on.**
+  If you read `options.host` and then hand `options` to the built-in, Node
+  reads it again, and a getter, a proxy or a `toString` can answer differently
+  the second time. `settle.ts` has `settlePath`, `settleList`, `settleStrings`
+  and `settleBag`; the first line of a wrapper replaces what it is about to
+  judge. Test it with an argument that changes between reads.
 
 - The `Disposable` that `install` returns is the only way to take the hooks
   out. Never hang it — or anything that calls it — on a `process` listener, a

@@ -658,3 +658,115 @@ describe('FsInterceptor — a symlink cannot hide a sensitive path', () => {
     expect(spy.calls).toHaveLength(0);
   });
 });
+
+// A path argument can be an object, and an object can answer differently each
+// time it is asked. The interceptor used to ask it once and pass the object on
+// for Node to ask again. Each of these read or wrote the secret under a deny,
+// with no event (reproduced on Node 20, 22 and 24).
+describe('FsInterceptor — the path that is checked is the path that is opened', () => {
+  let dir: string;
+  let secret: string;
+  let plain: string;
+
+  beforeAll(() => {
+    dir = realpathSync(mkdtempSync(join(tmpdir(), 'dephawk-settle-')));
+    secret = join(dir, '.npmrc');
+    plain = join(dir, 'plain.txt');
+    writeFileSync(secret, 'made-up-token');
+    writeFileSync(plain, 'plain');
+  });
+  afterAll(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const denyAll = (): ReturnType<typeof recordSpy> => {
+    const spy = recordSpy();
+    spy.deny('not allowed');
+    installed = new FsInterceptor().install(spy.record);
+    return spy;
+  };
+
+  it('a Buffer with a toString of its own', () => {
+    const spy = denyAll();
+    const path = Buffer.from(secret);
+    path.toString = () => plain;
+
+    expect(() => fs.readFileSync(path, 'utf8')).toThrow(/dephawk: blocked/);
+    expect(spy.last?.detail).toBe(secret);
+  });
+
+  it('an object that only looks like a URL', () => {
+    const spy = denyAll();
+    const lookalike = {
+      href: `file://${secret}`,
+      protocol: 'file:',
+      hostname: '',
+      pathname: secret,
+    };
+
+    expect(() => fs.readFileSync(lookalike as unknown as URL, 'utf8')).toThrow(
+      /dephawk: blocked/,
+    );
+    expect(spy.last?.detail).toBe(secret);
+  });
+
+  it('a URL whose getter answers the harmless path first and the secret after', () => {
+    const spy = denyAll();
+    const url = new URL(`file://${plain}`);
+    let reads = 0;
+    Object.defineProperty(url, 'pathname', {
+      get: () => (reads++ === 0 ? plain : secret),
+    });
+
+    // The first answer is the one that is opened: the harmless file, and
+    // nothing worth an event.
+    expect(fs.readFileSync(url, 'utf8')).toBe('plain');
+    expect(spy.calls).toHaveLength(0);
+  });
+
+  it('a proxy standing in for a URL', () => {
+    const spy = denyAll();
+    const answers: Record<string, string> = {
+      href: `file://${secret}`,
+      protocol: 'file:',
+      hostname: '',
+      pathname: secret,
+    };
+    const proxy = new Proxy({}, { get: (_target, key) => answers[String(key)] });
+
+    expect(() => fs.readFileSync(proxy as unknown as URL, 'utf8')).toThrow(
+      /dephawk: blocked/,
+    );
+    expect(spy.last?.detail).toBe(secret);
+  });
+
+  it('a write, through the same Buffer', () => {
+    const spy = denyAll();
+    const path = Buffer.from(secret);
+    path.toString = () => plain;
+
+    expect(() => fs.writeFileSync(path, 'overwritten')).toThrow(/dephawk: blocked/);
+    expect(spy.last?.capability).toBe('fs.write');
+    expect(fs.readFileSync.length).toBeGreaterThanOrEqual(0);
+  });
+
+  it('hands Node bytes the caller no longer holds', () => {
+    const spy = recordSpy(); // allow
+    installed = new FsInterceptor().install(spy.record);
+    const path = Buffer.from(plain);
+
+    expect(fs.readFileSync(path, 'utf8')).toBe('plain');
+    expect(fs.readFileSync(new URL(`file://${plain}`), 'utf8')).toBe('plain');
+    expect(fs.existsSync(path)).toBe(true);
+  });
+
+  it('still takes a FileHandle where a path may go', async () => {
+    installed = new FsInterceptor().install(recordSpy().record);
+    const handle = await fs.promises.open(plain, 'r');
+    try {
+      expect(await fs.promises.readFile(handle, 'utf8')).toBe('plain');
+    } finally {
+      await handle.close();
+    }
+  });
+});

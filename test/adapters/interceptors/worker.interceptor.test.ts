@@ -107,3 +107,30 @@ describe('WorkerInterceptor — monitoring cannot be declined', () => {
     expect(detailFor()).toBe('/tmp/task.js');
   });
 });
+
+// See `settle.ts`: the options decide what the first argument is.
+describe('WorkerInterceptor — the worker described is the worker started', () => {
+  it('reads `eval` once, so a file cannot become source after the check', () => {
+    const spy = recordSpy();
+    spy.deny();
+    installed = new WorkerInterceptor().install(spy.record);
+    let reads = 0;
+    const options = {};
+    Object.defineProperty(options, 'eval', { get: () => reads++ > 0, enumerable: true });
+
+    expect(() => new wt.Worker('/tmp/task.js', options)).toThrow(/dephawk: blocked/);
+    expect(spy.last?.detail).toBe('/tmp/task.js');
+    expect(reads).toBe(1);
+  });
+
+  it('describes a URL by the address it holds, not by what was written on it', () => {
+    const spy = recordSpy();
+    spy.deny();
+    installed = new WorkerInterceptor().install(spy.record);
+    const url = new URL('file:///tmp/real.js');
+    Object.defineProperty(url, 'href', { value: 'file:///tmp/shown.js' });
+
+    expect(() => new wt.Worker(url)).toThrow(/dephawk: blocked/);
+    expect(spy.last?.detail).toBe('file:///tmp/real.js');
+  });
+});
