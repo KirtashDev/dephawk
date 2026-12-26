@@ -8,29 +8,60 @@
  */
 
 /**
+ * A scheme the runtime reads leniently: after it, any run of slashes — forward
+ * or back, one or many — leads to the host. `https:/host`, `https:\\\\host` and
+ * `https:///host` all connect to `host`.
+ */
+const LENIENT_SCHEME = /^(?:https?|wss?|ftp):[\\/]+/i;
+
+/** Any other scheme: `udp://host`. At the start, or it is not a scheme. */
+const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+/**
+ * The authority of a connection detail — `host`, `host:port`, `[v6]:port` —
+ * with the scheme, the user name and everything after the host taken off.
+ *
+ * The detail is text the calling code wrote, and the runtime reads the same
+ * text with a parser of its own. Every step here is that parser's, in its
+ * order, because a difference is a way through: until 0.18.1 the user name was
+ * taken off before the path was cut, so `https://any.host/@allowed.host/` read
+ * as `allowed.host` — and a scoped package's tarball,
+ * `https://registry.npmjs.org/@scope/name/-/name-1.0.0.tgz`, as `scope`.
+ *
+ *  1. Tabs and line breaks are dropped wherever they are.
+ *  2. A scheme is recognised at the start only (`?next=https://…` is a query).
+ *  3. The authority ends at the first `/`, `?`, `#` or `\`.
+ *  4. Inside it, the user name ends at the *last* `@`.
+ *
+ * What only a full URL parser can read — `https:host` with no slash, a
+ * percent-encoded or numeric host — is the interceptor's to settle before it
+ * gets here; see `asTheRuntimeReads`. Read alone, such a form comes out as
+ * itself, which matches no rule.
+ */
+function authorityOf(detail: string): string {
+  let rest = detail.replace(/[\t\n\r]/g, '').trim();
+
+  const scheme = LENIENT_SCHEME.exec(rest) ?? SCHEME.exec(rest);
+  if (scheme !== null) {
+    rest = rest.slice(scheme[0].length);
+  }
+
+  const boundary = rest.search(/[/?#\\]/);
+  if (boundary !== -1) {
+    rest = rest.slice(0, boundary);
+  }
+
+  const atIndex = rest.lastIndexOf('@');
+  return atIndex === -1 ? rest : rest.slice(atIndex + 1);
+}
+
+/**
  * Extract a bare hostname from an outbound-connection detail string.
  * Accepts full URLs (`https://host:443/path`), `host:port`, and bare hosts.
  * Returns the lowercased hostname, or the trimmed input if nothing parses.
  */
 export function extractHost(detail: string): string {
-  let rest = detail.trim();
-
-  const schemeIndex = rest.indexOf('://');
-  if (schemeIndex !== -1) {
-    rest = rest.slice(schemeIndex + 3);
-  }
-
-  // Strip userinfo (`user:pass@host`).
-  const atIndex = rest.indexOf('@');
-  if (atIndex !== -1) {
-    rest = rest.slice(atIndex + 1);
-  }
-
-  // Cut at the first path/query/fragment boundary.
-  const boundary = rest.search(/[/?#]/);
-  if (boundary !== -1) {
-    rest = rest.slice(0, boundary);
-  }
+  let rest = authorityOf(detail);
 
   // IPv6 literal in brackets: keep the inside, ignore any :port after `]`.
   if (rest.startsWith('[')) {
@@ -57,24 +88,11 @@ export function extractHost(detail: string): string {
  *
  * Explicit only: a scheme's default port is not inferred, because the one caller
  * asks "is this a well-known *infrastructure* port", and `https://host` with no
- * port is never one. Parsing mirrors {@link extractHost} step for step so the two
+ * port is never one. Reads the same authority as {@link extractHost}, so the two
  * agree on where the host ends and the port begins.
  */
 export function extractPort(detail: string): number | null {
-  let rest = detail.trim();
-
-  const schemeIndex = rest.indexOf('://');
-  if (schemeIndex !== -1) {
-    rest = rest.slice(schemeIndex + 3);
-  }
-  const atIndex = rest.indexOf('@');
-  if (atIndex !== -1) {
-    rest = rest.slice(atIndex + 1);
-  }
-  const boundary = rest.search(/[/?#]/);
-  if (boundary !== -1) {
-    rest = rest.slice(0, boundary);
-  }
+  let rest = authorityOf(detail);
 
   // A bracketed IPv6 literal: the port, if any, follows the `]`.
   if (rest.startsWith('[')) {

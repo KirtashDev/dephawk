@@ -5,6 +5,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- **On Bun and Deno, under `--enforce`, a package allowed one host could reach
+  any host.** The policy read the host out of an address as text and took the
+  user name off at the first `@`, before cutting the path; so
+  `fetch('https://any.host/@allowed.host/')` — or `?to=@allowed.host`, or
+  `\@allowed.host` — was judged as a request to the allowed host. On Node the
+  socket under `fetch` is checked again by its real host and the request was
+  refused; on Bun and Deno `fetch` is native and the address was all there was.
+  A package manager's own grant could be borrowed the same way
+  (`https://collector.example/@registry.npmjs.org/`). Present since the first
+  release. The host is now read in the order the runtime reads it, and where
+  only a full URL parser can tell — `https:host` with no slashes, a host in
+  percent-escapes or written as one number — the runtime's own parser is asked
+  and its reading is what is judged and reported
+  ([ADR 0023](docs/adr/0023-read-an-address-as-the-runtime-reads-it.md)).
+  Three red-team cases (76 now): `connect-host-after-at`,
+  `connect-host-in-query`, `connect-host-no-slashes`.
+
+### Fixed
+
+- **`dephawk guard --enforce pnpm install` refused the tarball of every scoped
+  package.** `https://registry.npmjs.org/@esbuild/darwin-arm64/-/…tgz` read as
+  a host called `esbuild`: three blocked calls, a minute of retries, exit 0,
+  and `esbuild` installed without its binary. The same misreading refused any
+  granted host reached by an address with an `@` in its path
+  (`…/npm/react@18.3.1/…`, `/users/@me`).
+- A port after the host's end is no longer read as the connection's port
+  (`https://host/@db:5432` is not a connection to a database port), and a
+  scheme is recognised only at the start of an address.
+
 ## [0.18.0] — 2026-12-26
 
 A dependency that leaves a program on the machine, outside the project, is now

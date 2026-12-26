@@ -51,6 +51,11 @@ const INSTALL: readonly (readonly [Capability, string])[] = [
   ['net.resolve', 'registry.npmjs.org'],
   ['net.connect', 'registry.npmjs.org:443'],
   ['net.connect', 'https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz'],
+  // A scoped package: the `@` is in the path, the host is still the registry.
+  [
+    'net.connect',
+    'https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.21.5.tgz',
+  ],
   ['fs.write', `${PROJECT}/node_modules/is-number/package.json`],
   ['fs.write', `${PROJECT}/node_modules/is-number/index.js`],
   ['fs.write', '/home/you/.npm/_npx/abc123/node_modules/semver/package.json'],
@@ -77,6 +82,9 @@ const NEVER: readonly (readonly [Capability, string])[] = [
   ['fs.executable', '/tmp/payload'],
   ['fs.executable', '(descriptor 21, path unknown)'],
   ['net.connect', 'https://collector.example/drop'],
+  // The registry's name after an `@` in the path names no registry.
+  ['net.connect', 'https://collector.example/@registry.npmjs.org/drop'],
+  ['net.connect', 'https://collector.example/drop?to=@registry.npmjs.org'],
   ['net.connect', 'http://169.254.169.254/latest/meta-data/'],
   ['net.resolve', 'collector.example'],
   ['net.listen', '127.0.0.1:0'],
