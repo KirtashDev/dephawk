@@ -5,6 +5,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`guard --enforce` no longer stops npm sending its own token to its own
+  registry.** With an auth token in `~/.npmrc` — anyone who publishes, anyone
+  on a private registry — the request that carried it was refused:
+  `minipass-fetch → egress file:~/.npmrc → registry.npmjs.org [blocked]`. The
+  bytes leave from a stream's internals, with nobody on the live stack, so the
+  call is attributed from the stacks of whoever wrote to that socket, and the
+  mark that says "this is the package manager's own" was lost on the way. It
+  is kept now, and only when **every** writer to that socket is the package
+  manager and the live stack has nobody else's frame. 0.17.1 and 0.17.2 had
+  this; a warm cache hid it, a private registry would not have.
+- **A registry on this machine is a registry.** `registry=http://localhost:4873/`
+  (a local Verdaccio) was left out of the package manager's registries, so
+  under `--enforce` npm was refused its own registry and retried until it
+  timed out.
+- That flow — the package manager's credentials to a registry configured
+  before the install — is counted with "its registry" in the line under the
+  report instead of being a row on every install. To any other host it is a
+  row, and refused.
+
+### Added
+
+- An end-to-end test that runs **the npm really on the machine** under
+  `guard --enforce` against a registry on loopback with a made-up token. The
+  stand-in npm the other tests use does not send a token the way npm does,
+  which is how this got through two releases. It fails without the fix, and
+  passes on npm 10.8, 10.9 and 11.17.
+
 ## [0.17.2] — 2026-12-26
 
 `dephawk run npm test` — the first command anyone types — now reports what

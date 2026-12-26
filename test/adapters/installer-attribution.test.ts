@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { DeferredAttributor } from '../../src/adapters/attribution/deferred-attributor.js';
-import { runScheduled } from '../../src/adapters/attribution/scheduling-context.js';
+import {
+  runScheduled,
+  runWithCauses,
+} from '../../src/adapters/attribution/scheduling-context.js';
 import { StackAttributor } from '../../src/adapters/attribution/stack-attributor.js';
 
 const ROOT = '/opt/node/lib/node_modules/npm';
@@ -140,5 +143,56 @@ describe('DeferredAttributor: who set the call going', () => {
     const attribution = runScheduled(armed, () => attributor().attribute(NPM_ONLY));
     expect(attribution.installer).toBe(false);
     expect(attribution.package).toBe('@npmcli/promise-spawn');
+  });
+});
+
+// npm writes a request that carries its registry token. The bytes leave from
+// the stream's internals, so the live stack has nobody on it, and the call is
+// explained by whoever wrote to that socket.
+describe('DeferredAttributor: a call explained by who wrote to the socket', () => {
+  const attributor = (): DeferredAttributor => new DeferredAttributor(there());
+  const RUNTIME_ONLY = stack(
+    'Socket._writeGeneric (node:net:966:11)',
+    'afterConnect (node:net:1700:10)',
+  );
+  const NPM_WROTE = stack(
+    `fetch (${ROOT}/node_modules/minipass-fetch/lib/index.js:130:19)`,
+    `${ROOT}/node_modules/make-fetch-happen/lib/remote.js:59:22`,
+  );
+  const SOMEBODY_WROTE = stack(`send (${PROJECT}/node_modules/evil/index.js:3:1)`);
+
+  it('is the installer’s when the installer is the one who wrote', () => {
+    const attribution = runWithCauses([NPM_WROTE], () =>
+      attributor().attribute(RUNTIME_ONLY),
+    );
+    expect(attribution.package).toBe('minipass-fetch');
+    expect(attribution.installer).toBe(true);
+  });
+
+  it('is not when anybody else wrote to it too, in either order', () => {
+    for (const causes of [
+      [NPM_WROTE, SOMEBODY_WROTE],
+      [SOMEBODY_WROTE, NPM_WROTE],
+    ]) {
+      const attribution = runWithCauses(causes, () =>
+        attributor().attribute(RUNTIME_ONLY),
+      );
+      expect(attribution.installer).toBe(false);
+    }
+  });
+
+  it('is not when the live stack has somebody else’s frame under it', () => {
+    const live = stack(
+      'Socket._writeGeneric (node:net:966:11)',
+      `${PROJECT}/scripts/postinstall.js:1:1`,
+    );
+    const attribution = runWithCauses([NPM_WROTE], () => attributor().attribute(live));
+    expect(attribution.installer).not.toBe(true);
+  });
+
+  it('says nothing of it when nobody was told where the package manager lives', () => {
+    const plain = new DeferredAttributor(new StackAttributor({ selfRoot: null }));
+    const attribution = runWithCauses([NPM_WROTE], () => plain.attribute(RUNTIME_ONLY));
+    expect(attribution).not.toHaveProperty('installer');
   });
 });

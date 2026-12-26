@@ -75,6 +75,14 @@ any arguments passed on after it) is set apart too. Under `run` that spawn is
 the thing that was asked for; under `guard` every script an install starts is
 worth a row, so `guard` is given no list of scripts.
 
+### Later still: its credentials, to its registry
+
+The first version listed every `data.egress` row, whoever sent it. With a
+token in `~/.npmrc` that is a row on every install — npm sending the token to
+the registry the token is for. It is set apart now, counted with "its
+registry", under the same two tests and only when the destination is a
+registry configured before the install. To any other host it is a row.
+
 ## Consequences
 
 - The same install reports **seven rows, all the dependency's, plus the row
