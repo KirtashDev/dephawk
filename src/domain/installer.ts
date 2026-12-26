@@ -191,6 +191,12 @@ function isWork(call: InstallerCall, profile: InstallerProfile): boolean {
         (technique === null || technique === 'manifest-tamper') &&
         isUnpacked(detail, profile)
       );
+    case 'fs.executable':
+      // A file unpacked with its execute bit, into a store of its own (pnpm
+      // keeps them there). Anywhere else it is refused to the installer as to
+      // anyone — `technique` is deliberately not consulted: for a dependency's
+      // code, which the installer's libraries are, it is always set.
+      return isUnpacked(detail, profile);
     case 'net.connect':
     case 'net.resolve':
       return (
@@ -324,7 +330,7 @@ export function describeApart(
     [count('env.read', 'os.info'), 'its environment'],
     [count('fs.read'), 'its settings'],
     [count('net.connect', 'net.resolve', 'data.egress'), 'its registry'],
-    [count('fs.write'), 'the files it unpacked'],
+    [count('fs.write', 'fs.executable'), 'the files it unpacked'],
     [count('process.native'), 'its own addons'],
     [count('process.spawn'), 'your own scripts'],
   ]

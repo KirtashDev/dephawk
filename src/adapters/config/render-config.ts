@@ -103,6 +103,9 @@ function renderInline(policy: PackagePolicy): string {
     if (policy.fs.write !== undefined) {
       fs.push(`write: ${renderArray(policy.fs.write)}`);
     }
+    if (policy.fs.executable !== undefined) {
+      fs.push(`executable: ${renderArray(policy.fs.executable)}`);
+    }
     parts.push(`fs: { ${fs.join(', ')} }`);
   }
   if (policy.spawn !== undefined) {

@@ -24,6 +24,13 @@ export interface FsPolicy {
   readonly read?: readonly string[];
   /** Sensitive write paths this package may write. */
   readonly write?: readonly string[];
+  /**
+   * Paths outside the project and outside `node_modules` where this package
+   * may make a file executable — a browser downloader's cache directory, say
+   * (`~/.cache/ms-playwright/**`). A write grant does not include it: being
+   * allowed to write a directory is not being allowed to leave programs in it.
+   */
+  readonly executable?: readonly string[];
 }
 
 /** Network access policy: allowlist of host patterns. */

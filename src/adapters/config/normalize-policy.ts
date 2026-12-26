@@ -206,15 +206,20 @@ function normalizeFs(input: unknown, home: string): FsPolicy | undefined {
 
   const read = asStringArray(input['read']);
   const write = asStringArray(input['write']);
+  const executable = asStringArray(input['executable']);
   const fs = Object.create(null) as {
     read?: readonly string[];
     write?: readonly string[];
+    executable?: readonly string[];
   };
   if (read !== undefined) {
     fs.read = expand(read);
   }
   if (write !== undefined) {
     fs.write = expand(write);
+  }
+  if (executable !== undefined) {
+    fs.executable = expand(executable);
   }
   return fs;
 }

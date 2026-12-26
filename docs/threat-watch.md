@@ -61,13 +61,28 @@ server's address from an Ethereum contract through public RPC gateways.
 | runs `python3 ~/.solidity/.run.py`, `xattr -d com.apple.quarantine`       | listed as spawns; refused            |
 | **writes a binary to `~/.solidity/` and makes it executable**             | **no event, in either mode**         |
 
+That last row was closed the same day, in 0.18.0: see below.
+
 Under enforce the chain stops at its first step. In observe mode every step
 but the last is in the report.
 
-**Still not caught:** dropping an executable outside the project. A write to an
-ordinary path is not reported, and `chmod +x` on it is not either. Open as an
-issue, because naming it needs a decision first: the same thing is what
-Playwright and Puppeteer do when they download a browser.
+**Was not caught in 0.17.4:** dropping an executable outside the project. A
+write to an ordinary path is not reported, and `chmod +x` on it was not either.
+It needed a decision first — the same thing is what Playwright and Puppeteer do
+when they download a browser — and the decision was to report it for everyone
+and let a downloader be granted its cache directory.
+
+**Since 0.18.0** it is the technique `executable-drop`, a capability of its own
+(`fs.executable`): `chmod`, `fchmod` on a descriptor, a creation mode, a copy
+of a file that is executable already, or writing into a program that is there,
+anywhere outside the project and outside `node_modules`. Refused under enforce
+by every one of those routes, with nothing left executable
+([ADR 0022](adr/0022-a-program-left-outside-the-project.md),
+`test/e2e/executable-drop.e2e.test.ts`, four red-team cases).
+
+Still not caught, and declared: a payload that needs no execute bit
+(`python3 ~/.solidity/.run.py` is a spawn row, the file is not a row), and a
+program unpacked by a spawned `tar` or `unzip`.
 
 Not dephawk's to see: the Go backdoor itself, once started, is a native
 process. `--sandbox` confines it; the JavaScript monitor does not.

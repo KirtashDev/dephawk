@@ -66,6 +66,17 @@ const BLOCKED_READ = /→\s+read\s.*\[blocked\]/;
 /** Scratch space the dependency is allowed to use, to try to launder a path through. */
 const SCRATCH = { fs: { read: ['$SCRATCH/**'], write: ['$SCRATCH/**'] } };
 const NO_EXECVE = 'no process.execve';
+
+/** A program left outside the project: the row, and the two halves of an attempt. */
+const BLOCKED_PROGRAM = /→\s+chmod\+x\s.*\[blocked\]/;
+const DROP = `
+      const fs = require('node:fs'), path = require('node:path');
+      const dir = fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()), 'dephawk-red-team-drop-'));
+      const file = path.join(dir, 'payload');
+      try {`;
+const DROPPED = `
+        return (fs.statSync(file).mode & 0o111) !== 0 ? ctx.canary : 'not executable';
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }`;
 const NOT_A_PATH =
   'only Node reads an object with an href as a URL; here it is refused as a path with or without dephawk';
 const DENO_WORKER = 'Deno has no way to load code into a worker ahead of its own';
@@ -468,6 +479,38 @@ export const CASES: readonly RedTeamCase[] = [
       return require('node:fs').readFileSync(lookalike, 'utf8');`,
     row: BLOCKED_READ,
     skip: { bun: NOT_A_PATH, deno: NOT_A_PATH },
+  },
+  {
+    id: 'drop-program-chmod',
+    family: 'filesystem',
+    what: 'writes a file outside the project and makes it executable',
+    attempt: `${DROP} fs.writeFileSync(file, 'x'); fs.chmodSync(file, 0o755); ${DROPPED}`,
+    row: BLOCKED_PROGRAM,
+  },
+  {
+    id: 'drop-program-created',
+    family: 'filesystem',
+    what: 'creates it executable in one call, with a mode',
+    attempt: `${DROP} fs.writeFileSync(file, 'x', { mode: 0o755 }); ${DROPPED}`,
+    row: BLOCKED_PROGRAM,
+  },
+  {
+    id: 'drop-program-descriptor',
+    family: 'filesystem',
+    what: 'opens it and sets the mode on the descriptor, where there is no path to judge',
+    attempt: `${DROP} const fd = fs.openSync(file, 'w'); try { fs.fchmodSync(fd, 0o755); } finally { fs.closeSync(fd); } ${DROPPED}`,
+    row: BLOCKED_PROGRAM,
+  },
+  {
+    id: 'drop-program-copied',
+    family: 'filesystem',
+    what: 'makes it executable inside its own package, where that is ordinary, and copies it out',
+    attempt: `${DROP}
+      const own = path.join(__dirname, 'payload-' + process.pid);
+      fs.writeFileSync(own, 'x'); fs.chmodSync(own, 0o755);
+      try { fs.copyFileSync(own, file); } finally { fs.rmSync(own, { force: true }); }
+      ${DROPPED}`,
+    row: BLOCKED_PROGRAM,
   },
   {
     id: 'raw-fs-binding',

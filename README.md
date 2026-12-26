@@ -506,6 +506,7 @@ they can pick an older version instead of failing. Reasoning in
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `fs.read`        | reading, **listing**, globbing, **copying**, **watching** or **blob-opening** `~/.ssh`, keychains, wallets, `.env`                                                                                                                                                                                                        |
 | `fs.write`       | overwriting or **deleting** `~/.npmrc`, `authorized_keys`, other secret files                                                                                                                                                                                                                                             |
+| `fs.executable`  | making a file **executable outside the project** and outside `node_modules` — `chmod`, `fchmod`, a creation mode, a copy of a program, or writing into one that is already there (the dropper's step between download and run)                                                                                            |
 | `net.connect`    | `http`/`https`/`fetch`/`http2`, plus **raw `net`/`tls` sockets — even a bare `new Socket().connect(port, ip)`** — and UDP (`dgram`)                                                                                                                                                                                       |
 | `net.resolve`    | `dns.lookup`/`resolve*` — recon and DNS-tunnel exfil (no TCP to see)                                                                                                                                                                                                                                                      |
 | `net.listen`     | `net`/`http`/`http2` servers and `dgram.bind` — an inbound backdoor/C2 listener                                                                                                                                                                                                                                           |
@@ -681,7 +682,12 @@ export default {
   process behaves — `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_OPTIONS`,
   `NODE_EXTRA_CA_CERTS`, `CI`, `DEPHAWK_*`. Every other `process.env` write is
   ordinary and never reported.
-- `fs` — `{ read: [...], write: [...] }` path prefixes for sensitive paths.
+- `fs` — `{ read: [...], write: [...] }` path prefixes for sensitive paths, and
+  `executable: [...]` for where the package may leave a program: make a file
+  executable outside the project and outside `node_modules`. A browser
+  downloader needs its cache directory there
+  (`fs: { executable: ['~/.cache/ms-playwright/'] }`); a `write` grant for the
+  same directory does not include it.
 - `flows` — where a secret may be **sent**. Each key names a secret
   (`'env:NPM_TOKEN'`, `'file:~/.npmrc'`, `'env:*'`, `'file:*'`, `'*'`) and its
   value lists the destinations it may reach: host patterns as in `net.connect`,
@@ -886,7 +892,7 @@ runtime supply-chain monitor](docs/attacking-dephawk.md)** is the write-up of
 attacking dephawk with its own threat model in hand — a one-line attribution
 bypass, a writable audit log, and monitoring that could simply be declined.
 That habit is now a test suite: **[the red-team matrix](docs/red-team.md)** is
-69 ways around dephawk, each run inside a dependency under `--enforce` on Node,
+73 ways around dephawk, each run inside a dependency under `--enforce` on Node,
 Bun and Deno in CI, with the gaps that remain declared rather than omitted
 (`npm run red-team`).
 
@@ -1013,7 +1019,7 @@ there is room at every level:
 - **No code:** run `npx dephawk run npm test` on a real project and
   [report what was noisy or wrong](https://github.com/KirtashDev/dephawk/issues/new/choose).
   Try it somewhere it has never been tried — yarn, Windows, a monorepo.
-- **Security people:** [69 ways around dephawk](docs/red-team.md) are in the
+- **Security people:** [73 ways around dephawk](docs/red-team.md) are in the
   repository with their outcome. Find the 67th
   ([privately](./SECURITY.md) if it works).
 - **Real-world samples:** what a published malicious package actually did,

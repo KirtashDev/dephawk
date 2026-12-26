@@ -25,6 +25,9 @@ import {
   isWipeCommand,
   isWipeTarget,
   normalizeIpv4,
+  isOutsideProject,
+  isExecutableDrop,
+  projectRootOf,
 } from '../../src/domain/threat.js';
 import { extractPort } from '../../src/domain/host.js';
 import type { DhEvent } from '../../src/domain/event.js';
@@ -1004,5 +1007,85 @@ describe('a program started by process.execve', () => {
     expect(detectTechnique('process.spawn', 'execve /usr/bin/npm publish')).toBe(
       'registry-publish',
     );
+  });
+});
+
+describe('executable-drop — a program left where a dependency has no business', () => {
+  const project = '/work/app';
+
+  it('is outside: home, a cache, the temp directory', () => {
+    for (const path of [
+      '/home/alice/.solidity/linux_amd64',
+      '/home/alice/.cache/ms-playwright/chromium-1/chrome',
+      '/tmp/x/payload',
+      '/work/app-other/bin/run',
+    ]) {
+      expect(isOutsideProject(path, project), path).toBe(true);
+    }
+  });
+
+  it('is not: the project, and any node_modules', () => {
+    for (const path of [
+      '/work/app',
+      '/work/app/dist/cli.js',
+      '/work/app/node_modules/esbuild/bin/esbuild',
+      '/home/alice/.npm/_npx/abc/node_modules/.bin/tool',
+      '/usr/local/lib/node_modules/npm/bin/npm-cli.js',
+      'C:\\work\\app\\node_modules\\esbuild\\esbuild.exe',
+    ]) {
+      expect(isOutsideProject(path, project), path).toBe(false);
+    }
+  });
+
+  it('tolerates a trailing separator on the project', () => {
+    expect(isOutsideProject('/work/app/bin/run', '/work/app/')).toBe(false);
+  });
+
+  it('with no project, only node_modules is exempt', () => {
+    expect(isOutsideProject('/work/app/dist/cli.js', null)).toBe(true);
+    expect(isOutsideProject('/work/app/node_modules/a/b', null)).toBe(false);
+  });
+
+  it('is a technique for a dependency and for a call nobody could be named for', () => {
+    const path = '/home/alice/.solidity/linux_amd64';
+    expect(detectTechnique('fs.executable', path, 'dependency')).toBe('executable-drop');
+    expect(detectTechnique('fs.executable', path, 'unknown')).toBe('executable-drop');
+    expect(isExecutableDrop('dependency')).toBe(true);
+  });
+
+  it('is not one for the user’s own code: a build, a test', () => {
+    expect(detectTechnique('fs.executable', '/tmp/fixture/run.sh', 'application')).toBe(
+      null,
+    );
+  });
+
+  it('names the same path nothing when it is only written', () => {
+    expect(detectTechnique('fs.write', '/home/alice/.solidity/linux_amd64')).toBe(null);
+  });
+});
+
+describe('projectRootOf — where a process was started is not always a project', () => {
+  const home = '/home/alice';
+
+  it('is the directory, for a project somewhere under home or elsewhere', () => {
+    expect(projectRootOf('/home/alice/code/app', home)).toBe('/home/alice/code/app');
+    expect(projectRootOf('/srv/app/', home)).toBe('/srv/app');
+  });
+
+  it('is nothing for the root, the home directory, or anything above it', () => {
+    expect(projectRootOf('/', home)).toBe(null);
+    expect(projectRootOf('/home/alice', home)).toBe(null);
+    expect(projectRootOf('/home/alice/', home)).toBe(null);
+    expect(projectRootOf('/home', home)).toBe(null);
+    expect(projectRootOf('C:\\', 'C:\\Users\\alice')).toBe(null);
+  });
+
+  it('so a command run from ~ does not make ~/.solidity part of a project', () => {
+    const root = projectRootOf('/home/alice', home);
+    expect(isOutsideProject('/home/alice/.solidity/linux_amd64', root)).toBe(true);
+  });
+
+  it('does not mistake a sibling for a parent', () => {
+    expect(projectRootOf('/home/al', home)).toBe('/home/al');
   });
 });

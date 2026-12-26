@@ -85,6 +85,7 @@ export const TECHNIQUE_WEIGHT: Readonly<Record<Technique, FindingWeight>> = {
   'dead-drop-c2': 'suspicious',
   'local-service-pivot': 'suspicious',
   'detached-process': 'suspicious',
+  'executable-drop': 'suspicious',
   'tls-verification-disabled': 'suspicious',
   'dns-bypass': 'suspicious',
 };

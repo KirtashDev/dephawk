@@ -33,6 +33,7 @@ export type Technique =
   | 'registry-publish'
   | 'alt-runtime-escape'
   | 'detached-process'
+  | 'executable-drop'
   | 'tls-verification-disabled'
   | 'ai-credential-theft'
   | 'destructive-wipe'
@@ -63,6 +64,8 @@ export const TECHNIQUE_GLOSS: Record<Technique, string> = {
     'publishing to the package registry — how a worm self-replicates with a stolen token',
   'detached-process':
     'spawning a child that deliberately outlives its parent (detached, with the parent’s stdio dropped) — the survive-the-install move of AsyncAPI, the moika 45-package campaign and mastra: the installer exits clean and reports nothing while the payload keeps running',
+  'executable-drop':
+    'making a file executable outside the project and outside node_modules — the dropper’s step between download and run: bee-js 13.3.0 (2026-11) wrote a backdoor into ~/.solidity/ and marked it executable before installing a service to start it. Browser downloaders (Playwright, Puppeteer, Cypress) do the same in their cache directory; if this is one of those, grant that directory with fs.executable',
   'alt-runtime-escape':
     'starting a second JavaScript runtime (Bun/Deno, or a Node binary dropped in a temp/cache dir) — the 2026 worms download standalone Bun and run their payload under it *specifically* to escape Node-level monitoring; the stage-2 code runs with every interceptor gone',
   'tls-verification-disabled':
@@ -882,6 +885,67 @@ export function isDetachedProcess(command: string, origin: Origin): boolean {
 }
 
 /**
+ * True when `path` is somewhere a dependency has no business leaving a
+ * program: outside every `node_modules`, and outside the directory the process
+ * was started in.
+ *
+ * Both exemptions are where executables are made all day for good reasons — a
+ * package marking its own downloaded binary (`esbuild`, `@swc/core`), a build
+ * writing `dist/cli.js` with a shebang. Everywhere else — the home directory,
+ * a cache, the temp directory — is where a dropper puts the thing it is about
+ * to start, and where a browser downloader puts a browser. The two cannot be
+ * told apart by the path, so both are reported and the second is granted
+ * (`fs.executable`).
+ *
+ * `projectRoot` is null when there is no project to speak of: a process
+ * started in `/`, or in the home directory itself, exempts nothing.
+ */
+export function isOutsideProject(path: string, projectRoot: string | null): boolean {
+  const target = path.replace(/\\/g, '/');
+  if (target.includes('/node_modules/')) {
+    return false;
+  }
+  if (projectRoot === null) {
+    return true;
+  }
+  const root = projectRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+  return !(target === root || target.startsWith(`${root}/`));
+}
+
+/**
+ * The project {@link isOutsideProject} exempts, for a process started in
+ * `start` by somebody whose home directory is `home` — or null when `start` is
+ * no project at all: the filesystem root, the home directory, or a directory
+ * above it. Somebody who runs a command from `~` has not thereby made
+ * `~/.solidity` part of a project.
+ */
+export function projectRootOf(start: string, home: string): string | null {
+  const clean = (path: string): string => {
+    const forward = path.replace(/\\/g, '/').replace(/\/+$/, '');
+    return forward === '' || /^[A-Za-z]:$/.test(forward) ? `${forward}/` : forward;
+  };
+  const root = clean(start);
+  const user = clean(home);
+  if (root.endsWith('/')) {
+    return null; // `/`, or the top of a drive
+  }
+  if (user === root || user.startsWith(`${root}/`)) {
+    return null;
+  }
+  return root;
+}
+
+/**
+ * True when an `fs.executable` event is a finding. The interceptor reports the
+ * capability only for a path {@link isOutsideProject}, so every such event is
+ * one by construction — except the user's own code, whose build and test
+ * scripts make executables in the temp directory as a matter of course.
+ */
+export function isExecutableDrop(origin: Origin): boolean {
+  return origin !== 'application';
+}
+
+/**
  * True when an `env.write` detail turns off TLS certificate validation for the
  * whole process. Node only treats the exact value `0` as "reject nothing", so
  * `=1` (a package putting verification *back*) is not a finding.
@@ -1130,6 +1194,8 @@ export function detectTechnique(
       if (isServicePersistencePath(detail)) return 'service-persistence';
       if (isManifestTamper(detail)) return 'manifest-tamper';
       return null;
+    case 'fs.executable':
+      return isExecutableDrop(origin) ? 'executable-drop' : null;
     case 'fs.read':
       return isAiCredentialPath(detail) ? 'ai-credential-theft' : null;
     case 'env.read':

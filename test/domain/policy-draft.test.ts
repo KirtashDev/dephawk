@@ -267,3 +267,24 @@ describe('draftPolicy — who reached through a grant', () => {
     expect(draft.policy.packages['pkg']?.via).toBeUndefined();
   });
 });
+
+describe('draftPolicy — a program left outside the project', () => {
+  it('drafts the path under fs.executable, for review', () => {
+    const draft = draftPolicy(
+      [
+        denied({
+          capability: 'fs.executable',
+          package: 'playwright',
+          detail: '/home/alice/.cache/ms-playwright/chromium-1/chrome',
+        }),
+      ],
+      options,
+    );
+    expect(draft.policy.packages['playwright']).toEqual({
+      fs: { executable: ['~/.cache/ms-playwright/chromium-1/chrome'] },
+    });
+    const note = draft.notes.find((each) => each.package === 'playwright');
+    expect(note?.needsReview).toContain('fs.executable');
+    expect(note?.observations.join(' ')).toMatch(/executable, outside the project/);
+  });
+});

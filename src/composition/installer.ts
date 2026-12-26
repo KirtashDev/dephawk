@@ -112,7 +112,13 @@ function rootOf(binary: string, name: string): string | null {
  * Where a package manager keeps what it downloads. Its own directories: what
  * it writes there is the install, and nothing a project chose the place of.
  */
-function storesOf(name: string, env: NodeJS.ProcessEnv, home: string): string[] {
+function storesOf(
+  name: string,
+  env: NodeJS.ProcessEnv,
+  home: string,
+  cwd: string,
+  args: readonly string[],
+): string[] {
   const set = (...values: readonly (string | undefined)[]): string[] =>
     values.filter((value): value is string => value !== undefined && isAbsolute(value));
   switch (name) {
@@ -120,6 +126,15 @@ function storesOf(name: string, env: NodeJS.ProcessEnv, home: string): string[] 
       return set(env['npm_config_cache'] ?? env['NPM_CONFIG_CACHE'], join(home, '.npm'));
     case 'pnpm':
       return set(
+        // A store the person running the install chose: on the command line or
+        // in the environment. Not one named in the project's own `.npmrc` —
+        // that is a place the project chose, and is left to be granted.
+        storeDirArgument(args, cwd),
+        env['npm_config_store_dir'] ?? env['NPM_CONFIG_STORE_DIR'],
+        env['pnpm_config_store_dir'],
+        // On a volume other than the home directory's, pnpm keeps its store at
+        // the top of that volume, which is some directory above the project.
+        ...ancestorsOf(cwd).map((above) => join(above, '.pnpm-store')),
         env['PNPM_HOME'],
         env['XDG_DATA_HOME'] === undefined
           ? undefined
@@ -155,6 +170,39 @@ function storesOf(name: string, env: NodeJS.ProcessEnv, home: string): string[] 
   }
 }
 
+/** `--store-dir <path>` or `--store-dir=<path>`, made absolute from `cwd`. */
+function storeDirArgument(args: readonly string[], cwd: string): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] as string;
+    if (arg === '--') {
+      return undefined;
+    }
+    if (arg === '--store-dir') {
+      const next = args[index + 1];
+      return next === undefined ? undefined : resolve(cwd, next);
+    }
+    if (arg.startsWith('--store-dir=')) {
+      return resolve(cwd, arg.slice('--store-dir='.length));
+    }
+  }
+  return undefined;
+}
+
+/** `cwd` and every directory above it. */
+function ancestorsOf(cwd: string): string[] {
+  const all: string[] = [];
+  let current = resolve(cwd);
+  for (let depth = 0; depth < 64; depth += 1) {
+    all.push(current);
+    const above = dirname(current);
+    if (above === current) {
+      break;
+    }
+    current = above;
+  }
+  return all;
+}
+
 /** A directory and, when it is reached through a link, where it really is. */
 function withReal(paths: readonly string[]): string[] {
   const all = new Set<string>();
@@ -177,6 +225,8 @@ export interface InstallerInputs {
   readonly home: string;
   /** The registry hosts this install is configured to reach. */
   readonly registries: readonly string[];
+  /** The command's own arguments: where `--store-dir` is, when it is given. */
+  readonly args?: readonly string[];
   /**
    * `run` only: also read the project's own scripts, so that the package
    * manager starting one of them is not reported as a finding.
@@ -240,7 +290,9 @@ export function installerProfile(inputs: InstallerInputs): InstallerProfile | nu
     roots: [root],
     registries: inputs.registries,
     projects,
-    stores: withReal(storesOf(name, inputs.env, inputs.home)),
+    stores: withReal(
+      storesOf(name, inputs.env, inputs.home, inputs.cwd, inputs.args ?? []),
+    ),
     ...(inputs.ownScripts === true ? { scripts: projectScripts(inputs.cwd) } : {}),
   };
 }
