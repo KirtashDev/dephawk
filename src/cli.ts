@@ -431,10 +431,13 @@ export async function run(argv: readonly string[]): Promise<number> {
           cwd: process.cwd(),
           home: process.env['HOME'] ?? safeHome(),
           ownScripts: subcommand === 'run',
+          // A registry on this machine counts here (a local Verdaccio): it
+          // is the package manager's registry like any other.
           registries: installRegistries(
             process.cwd(),
             process.env,
             readLockfiles(process.cwd()).packages,
+            { loopback: true },
           ),
         })
       : null;

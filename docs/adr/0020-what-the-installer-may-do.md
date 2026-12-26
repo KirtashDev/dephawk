@@ -67,6 +67,17 @@ The same holds under `dephawk run` when the command is a package manager
 (`npm test`): before this, `run --enforce npm test` stopped npm before a test
 had run.
 
+Two things the first release of this got wrong, both found by running it with
+a real token in a real `~/.npmrc`:
+
+- **A call with nobody on the live stack.** npm's request leaves from a
+  stream's internals; the call is attributed from the stacks of whoever wrote
+  to that socket. Test 2 now reads those too: the call is the installer's only
+  if every writer is, and the live stack has nobody else's frame.
+- **A registry on loopback** (`registry=http://localhost:4873/`) was not among
+  the registries. It is, when the configuration read before the install names
+  it.
+
 ## Consequences
 
 - `dephawk guard --enforce npm install`, `npm ci`, `npm install <pkg>`,

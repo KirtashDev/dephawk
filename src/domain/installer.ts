@@ -145,8 +145,8 @@ function isUnpacked(path: string, profile: InstallerProfile): boolean {
  * stack is only twelve frames deep; so being the installer's code is not
  * enough. The call has to be one of these, and none of these is a way out
  * with anything: a secret read is not a secret sent, the registries are the
- * hosts the install talks to anyway, and a file under `node_modules` is what
- * an install is for.
+ * hosts the install talks to anyway — and the one place its credentials are
+ * for — and a file under `node_modules` is what an install is for.
  *
  * Never: a process started (that is how a lifecycle script begins) — except,
  * under `run`, the project's own script word for word — anything
@@ -208,6 +208,16 @@ function isWork(call: InstallerCall, profile: InstallerProfile): boolean {
       );
     case 'process.spawn':
       return technique === null && isOwnScript(call.detail, profile.scripts ?? []);
+    case 'data.egress': {
+      // Its credentials, to its registry: what `//host/:_authToken` in
+      // `.npmrc` is there for. To any other host it is a row, and a refusal.
+      const flow = parseFlow(call.detail);
+      return (
+        technique === null &&
+        flow !== null &&
+        hostMatchesAny(extractHost(flow.destination), profile.registries)
+      );
+    }
     default:
       return false;
   }
@@ -238,12 +248,6 @@ export function installerMay(call: InstallerCall, profile: InstallerProfile): bo
   }
   if (call.capability === 'process.spawn') {
     return true;
-  }
-  if (call.capability === 'data.egress') {
-    const flow = parseFlow(call.detail);
-    return (
-      flow !== null && hostMatchesAny(extractHost(flow.destination), profile.registries)
-    );
   }
   return false;
 }
@@ -319,7 +323,7 @@ export function describeApart(
   const parts = [
     [count('env.read', 'os.info'), 'its environment'],
     [count('fs.read'), 'its settings'],
-    [count('net.connect', 'net.resolve'), 'its registry'],
+    [count('net.connect', 'net.resolve', 'data.egress'), 'its registry'],
     [count('fs.write'), 'the files it unpacked'],
     [count('process.native'), 'its own addons'],
     [count('process.spawn'), 'your own scripts'],

@@ -74,6 +74,9 @@ describe('what an install does to be an install', () => {
     ['fs.write', `${PROJECT}/node_modules/left-pad/index.js`],
     // Unpacking writes a package.json, which is what manifest tampering is too.
     ['fs.write', `${PROJECT}/node_modules/left-pad/package.json`],
+    // Its credentials, to its registry: what the token in `.npmrc` is for.
+    ['data.egress', 'env:NPM_TOKEN → registry.npmjs.org'],
+    ['data.egress', 'file:/home/you/.npmrc → registry.npmjs.org:443'],
   ] as const)('%s %s is the installer’s own', (capability, detail) => {
     expect(own(event(capability, detail))).toBe(true);
   });
@@ -110,7 +113,10 @@ describe('what is never set apart, whoever did it', () => {
     ['code.eval', 'vm.runInThisContext'],
     ['process.native', 'process.binding(fs)'],
     ['net.listen', '127.0.0.1:0'],
-    ['data.egress', 'NPM_TOKEN → registry.npmjs.org'],
+    ['data.egress', 'env:NPM_TOKEN → collector.example'],
+    ['data.egress', 'file:/home/you/.npmrc → registry.npmjs.org.evil.example:443'],
+    ['data.egress', 'env:NPM_TOKEN → dns://bnBtX3Rva2Vu.tunnel.example'],
+    ['data.egress', 'NPM_TOKEN registry.npmjs.org'],
   ] as const)('%s %s', (capability, detail) => {
     expect(own(event(capability, detail))).toBe(false);
   });

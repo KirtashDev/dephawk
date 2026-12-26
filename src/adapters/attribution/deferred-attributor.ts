@@ -84,6 +84,7 @@ export class DeferredAttributor implements Attributor {
         frames: [...direct.frames, SCHEDULED_FROM, ...deferred.frames],
         // Whoever stood under the scheduling site stands under this call too.
         ...(deferred.chain === undefined ? {} : { chain: deferred.chain }),
+        ...this.installerOf(direct, deferred, candidates),
       };
     }
     if (direct.origin === 'unknown') {
@@ -98,6 +99,31 @@ export class DeferredAttributor implements Attributor {
       }
     }
     return direct;
+  }
+
+  /**
+   * Whether a call explained by another stack is the package manager's own.
+   *
+   * The case this is for: npm writes a request that carries its registry
+   * token. The bytes leave from the stream's internals — a live stack with
+   * nobody on it — and the call is explained by the stacks of whoever wrote to
+   * that socket. If the explanation is the installer's, the call is: but only
+   * if **every** stack on offer is, and the live one has nobody else's frame.
+   * One writer who is not the installer, and it is not the installer's call.
+   */
+  private installerOf(
+    direct: Attribution,
+    deferred: Attribution,
+    candidates: readonly string[],
+  ): { installer?: boolean } {
+    if (deferred.installer === undefined && direct.installer === undefined) {
+      return {};
+    }
+    const whole =
+      direct.installer !== false &&
+      deferred.installer === true &&
+      candidates.every((each) => this.inner.attribute(each).installer !== false);
+    return { installer: whole };
   }
 
   /**

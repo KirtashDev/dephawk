@@ -242,6 +242,13 @@ export interface RegistrySources {
   readonly configs?: readonly string[];
   /** Hosts the lockfile says packages come from. */
   readonly resolved?: readonly (string | undefined)[];
+  /**
+   * Keep a registry that is on this machine (`registry=http://localhost:4873/`,
+   * a local Verdaccio). The sandbox's list leaves those out — loopback never
+   * goes through its proxy. The list of what the package manager may reach as
+   * the package manager needs them: it is its registry like any other.
+   */
+  readonly loopback?: boolean;
 }
 
 /**
@@ -258,7 +265,7 @@ export function registryHosts(sources: RegistrySources): string[] {
       return;
     }
     const host = cleanHost(extractHost(value));
-    if (host === null || isLoopbackHost(host)) {
+    if (host === null || (isLoopbackHost(host) && sources.loopback !== true)) {
       return;
     }
     hosts.add(host);

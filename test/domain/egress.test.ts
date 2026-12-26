@@ -201,6 +201,25 @@ describe('registryHosts', () => {
     expect(registryHosts({})).toEqual(['registry.npmjs.org', 'registry.yarnpkg.com']);
   });
 
+  // The sandbox's list has no use for a registry on this machine; the list of
+  // what the package manager may reach as the package manager does.
+  it('leaves out a registry on this machine, unless asked to keep it', () => {
+    const configs = [
+      'registry=http://localhost:4873/',
+      '@acme:registry=http://127.0.0.1:4874/',
+    ];
+    expect(registryHosts({ configs })).toEqual([
+      'registry.npmjs.org',
+      'registry.yarnpkg.com',
+    ]);
+    expect(registryHosts({ configs, loopback: true })).toEqual([
+      'registry.npmjs.org',
+      'registry.yarnpkg.com',
+      'localhost',
+      '127.0.0.1',
+    ]);
+  });
+
   it('adds the registry that is configured, wherever it is configured', () => {
     const hosts = registryHosts({
       env: {

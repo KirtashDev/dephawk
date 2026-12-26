@@ -199,6 +199,7 @@ export function installRegistries(
   cwd: string,
   env: NodeJS.ProcessEnv,
   locked: readonly LockedPackage[],
+  options: { readonly loopback?: boolean } = {},
 ): string[] {
   const home = env['HOME'] ?? homedir();
   const configs = [
@@ -209,7 +210,12 @@ export function installRegistries(
   ]
     .map(readIfThere)
     .filter((text): text is string => text !== null);
-  return registryHosts({ env, configs, resolved: locked.map((entry) => entry.host) });
+  return registryHosts({
+    env,
+    configs,
+    resolved: locked.map((entry) => entry.host),
+    ...(options.loopback === true ? { loopback: true } : {}),
+  });
 }
 
 /** What the proxy let through and what it turned away, for the end of a run. */
