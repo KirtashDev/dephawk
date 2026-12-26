@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.18.1] — 2026-12-26
+
+A security release. On Bun and Deno, under `--enforce`, a package allowed one
+host could reach any host by writing the allowed name after an `@` in the
+address. The same misreading is why pnpm, under `guard --enforce`, was refused
+every scoped package. Node was not open to the first and was to the second.
+
 ### Security
 
 - **On Bun and Deno, under `--enforce`, a package allowed one host could reach
