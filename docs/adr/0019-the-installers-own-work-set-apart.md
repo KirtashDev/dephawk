@@ -60,7 +60,9 @@ dephawk: npm itself — 19 calls set apart from the report: its environment (5),
 ```
 
 `--show-installer` puts them back. The HTML report, `--record` and `init`
-always have every call. `dephawk run` is unchanged, and so is any `guard`
+always have every call. _(`init` no longer drafts them, since
+[0027](0027-a-draft-is-for-the-run-that-will-enforce-it.md):
+`--strict-installer` does.)_ `dephawk run` is unchanged, and so is any `guard`
 whose command is not one of those four — `sh -c "npm ci"`, a `make` target,
 Bun (which is not JavaScript and records nothing of its own).
 

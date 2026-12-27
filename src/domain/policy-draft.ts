@@ -131,7 +131,10 @@ export function draftPolicy(
     packages[name] = toPackagePolicy(grants);
     notes.push({
       package: name,
-      observations: [...grants.observations].sort(),
+      observations: [
+        ...grants.observations,
+        ...programGrants(grants.executables).map(describeProgramGrant),
+      ].sort(),
       needsReview: NEEDS_REVIEW.filter((capability) => grants.reviewable.has(capability)),
     });
   }
@@ -212,14 +215,15 @@ function record(grants: Grants, event: DhEvent, home: string): void {
       grants.observations.add(`wrote ${detail}`);
       break;
     case 'fs.executable':
+      // Its observation is written once every path is in: see `programGrants`.
       grants.executables.add(detail);
       grants.reviewable.add('fs.executable');
-      grants.observations.add(`made ${detail} executable, outside the project`);
       break;
     case 'process.spawn':
       grants.spawn = true;
       grants.reviewable.add('process.spawn');
-      grants.observations.add(`spawned ${detail}`);
+      // A command line has its paths anywhere in it, not only at the start.
+      grants.observations.add(`spawned ${shortenWithin(event.detail, home)}`);
       break;
     case 'process.native':
       grants.native = true;
@@ -287,7 +291,11 @@ function toPackagePolicy(grants: Grants): PackagePolicy {
     policy.fs = {
       ...(grants.reads.size > 0 ? { read: sorted(grants.reads) } : {}),
       ...(grants.writes.size > 0 ? { write: sorted(grants.writes) } : {}),
-      ...(grants.executables.size > 0 ? { executable: sorted(grants.executables) } : {}),
+      ...(grants.executables.size > 0
+        ? {
+            executable: programGrants(grants.executables).map((grant) => grant.pattern),
+          }
+        : {}),
     };
   }
   if (grants.spawn) {
@@ -318,8 +326,108 @@ function toPackagePolicy(grants: Grants): PackagePolicy {
   return policy;
 }
 
+/** One `fs.executable` entry of a draft, and the paths that produced it. */
+export interface ProgramGrant {
+  /** What is written in the policy: a path, or a prefix ending in `*`. */
+  readonly pattern: string;
+  readonly paths: readonly string[];
+  /** The versions seen where the pattern has its `*`; empty for a plain path. */
+  readonly versions: readonly string[];
+}
+
+/**
+ * A version inside a directory name: `mac_arm-160.0.8195.19`, `v22.4.0`,
+ * `3.12`, or a revision number that ends the name (`chromium-1200`). The
+ * group is the version itself, without what introduces it.
+ *
+ * Not `arm64`, `x86_64` or `win32`: there the digits are part of a word, or
+ * too few to be a revision.
+ */
+const VERSION_IN_NAME = /(?:^|[-_@.]|[-_@.]v|^v)(\d+(?:\.\d+)+|\d{3,}$)/;
+
+/**
+ * What to grant for the programs a package left outside the project.
+ *
+ * The path of a downloaded program has its version in it —
+ * `~/.cache/puppeteer/chrome/mac_arm-160.0.8195.19/…/chrome` — and a draft that
+ * grants that path is a policy that refuses the same package the day the
+ * browser is updated. So a path is cut where its first versioned directory
+ * says the version, and what is granted is everything that begins that way:
+ * `~/.cache/puppeteer/chrome/mac_arm-*`. Eighteen files of one browser become
+ * one line that still holds for the next one.
+ *
+ * That is wider than what was seen, and the observation written beside it
+ * says so. It is kept from being wide in the way that matters: what is left
+ * before the `*` has to say whose directory it is — two names of its own
+ * (`~/.cache/app/*`, `/opt/tool-*`), not `~/.cache/*` or `/tmp/*`. A path
+ * with no version in a directory name, or one that fails that test, is
+ * granted as itself.
+ */
+export function programGrants(paths: ReadonlySet<string>): readonly ProgramGrant[] {
+  const grouped = new Map<string, { paths: string[]; versions: Set<string> }>();
+  for (const path of [...paths].sort()) {
+    const cut = aboveVersion(path);
+    const pattern = cut === null ? path : cut.pattern;
+    const group = grouped.get(pattern) ?? { paths: [], versions: new Set<string>() };
+    grouped.set(pattern, group);
+    group.paths.push(path);
+    if (cut !== null) {
+      group.versions.add(cut.version);
+    }
+  }
+  return [...grouped.keys()].sort().map((pattern) => {
+    const group = grouped.get(pattern)!;
+    return { pattern, paths: group.paths, versions: [...group.versions].sort() };
+  });
+}
+
+/** The prefix of `path` up to its first versioned directory, and that version. */
+function aboveVersion(path: string): { pattern: string; version: string } | null {
+  const segments = path.split('/');
+  // The first segment is the root (`''`, `~`, `C:`), and the last is the file:
+  // a version in a file's own name leaves nothing to grant but its directory,
+  // which is everybody's.
+  for (let index = 1; index < segments.length - 1; index++) {
+    const segment = segments[index]!;
+    const match = VERSION_IN_NAME.exec(segment);
+    if (match === null) {
+      continue;
+    }
+    const version = match[1]!;
+    const stem = segment.slice(0, match.index + match[0].length - version.length);
+    // Names of its own before the `*`: whole directories, and the start of the
+    // versioned one when it is more than punctuation.
+    const names = index - 1 + (/[A-Za-z]{2}/.test(stem) ? 1 : 0);
+    if (names < 2) {
+      return null;
+    }
+    return { pattern: `${segments.slice(0, index).join('/')}/${stem}*`, version };
+  }
+  return null;
+}
+
+function describeProgramGrant(grant: ProgramGrant): string {
+  if (grant.versions.length === 0) {
+    return `made ${grant.pattern} executable, outside the project`;
+  }
+  const count = grant.paths.length;
+  return (
+    `made ${String(count)} file${count === 1 ? '' : 's'} executable under ${grant.pattern} ` +
+    `(saw ${grant.versions.join(', ')}; granted whatever the version, so wider than what was seen)`
+  );
+}
+
 function sorted(values: ReadonlySet<string>): readonly string[] {
   return [...values].sort();
+}
+
+/** The same for every path inside a longer text, such as a command line. */
+function shortenWithin(text: string, home: string): string {
+  if (home.length === 0) {
+    return text;
+  }
+  const prefix = home.endsWith('/') ? home : `${home}/`;
+  return text.split(prefix).join('~/');
 }
 
 /** Rewrite the home directory back to `~` so the draft travels. */

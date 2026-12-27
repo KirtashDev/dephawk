@@ -534,5 +534,77 @@ describe.skipIf(process.platform === 'win32')(
       expect(strict.stdout).not.toContain('tests passed');
       expect(rows(strict.stderr)).toContain('[blocked]');
     });
+
+    // `init` drafts for a later `guard` or `run` of the same command, and both
+    // let the package manager do its job with no rule. A draft that wrote those
+    // rules anyway was a policy about npm's internals: 2,500 lines for one real
+    // install, around the dozen that were about the project's dependencies.
+    describe('init with a package manager', () => {
+      const SETUP = [
+        "const fs = require('node:fs');",
+        "const os = require('node:os');",
+        "const path = require('node:path');",
+        "fs.readFileSync(path.join(os.homedir(), '.ssh', 'id_ed25519'), 'utf8');",
+        'process.env.NPM_TOKEN;',
+      ].join('\n');
+
+      function drafted(name: string, flags: readonly string[] = []) {
+        const cwd = project(name, { native: { 'setup.js': SETUP } });
+        const result = spawnSync(
+          process.execPath,
+          [cliPath, 'init', ...flags, 'npm', 'install'],
+          {
+            cwd,
+            encoding: 'utf8',
+            env: {
+              PATH: [
+                join(prefix, 'bin'),
+                dirname(process.execPath),
+                '/usr/bin',
+                '/bin',
+              ].join(':'),
+              HOME: home,
+              NPM_TOKEN: 'npm_made_up_for_a_test',
+              NO_COLOR: '1',
+            },
+          },
+        );
+        return {
+          cwd,
+          result,
+          source: readFileSync(join(cwd, 'dephawk.config.js'), 'utf8'),
+        };
+      }
+
+      it('drafts what the dependency did, and not what npm did to install it', () => {
+        const { result, source } = drafted('init-install');
+
+        expect(result.status, result.stderr).toBe(0);
+        expect(source).toMatch(/native: \{/);
+        expect(source).toContain('~/.ssh/id_ed25519');
+        expect(source).toContain("env: ['NPM_TOKEN']");
+        expect(source).not.toContain('@npmcli/config');
+        expect(result.stderr).toMatch(/npm itself is not in the draft \(\d+ calls?\)/);
+        expect(result.stderr).toContain('--strict-installer');
+      });
+
+      it('the draft is enough for the same install under --enforce', () => {
+        const { cwd } = drafted('init-then-enforce');
+        rmSync(join(cwd, 'node_modules'), { recursive: true, force: true });
+
+        const result = guard(cwd, ['--enforce', '--fail-on', 'blocked']);
+        expect(result.stderr).not.toContain('[blocked]');
+        expect(result.status, result.stderr).toBe(0);
+        expect(existsSync(join(cwd, 'node_modules', 'native', 'setup.js'))).toBe(true);
+      });
+
+      it('--strict-installer drafts the package manager too, as before', () => {
+        const { result, source } = drafted('init-strict', ['--strict-installer']);
+
+        expect(source).toContain('@npmcli/config');
+        expect(source).toMatch(/native: \{/);
+        expect(result.stderr).not.toContain('npm itself is not in the draft');
+      });
+    });
   },
 );

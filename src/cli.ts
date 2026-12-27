@@ -12,7 +12,7 @@ import {
   sandboxPlatform,
 } from './composition/os-sandbox.js';
 import { parseConnectList } from './domain/egress.js';
-import { describeApart, setApart } from './domain/installer.js';
+import { describeApart, setApart, type InstallerProfile } from './domain/installer.js';
 import { installerProfile } from './composition/installer.js';
 import {
   isSandboxKeep,
@@ -284,7 +284,8 @@ Options:
                          with the rest, instead of counting them in one line
   --strict-installer     with the same: give the package manager nothing for
                          being the package manager — its own calls need a grant
-                         in your policy like any other package's
+                         in your policy like any other package's. With \`init\`:
+                         draft those grants too
 
 Exit codes:
   0   clean, or below the --fail-on level
@@ -442,8 +443,16 @@ export async function run(argv: readonly string[]): Promise<number> {
   // `guard` always; for `run` when the command is one (`dephawk run npm test`
   // is the first thing anyone types, and npm reading `.npmrc` on the way to
   // the tests is not a finding). Null for any other command.
+  //
+  // For `init` as well: the draft is for a later `guard` or `run` of the same
+  // command, and both let the package manager do its job without a rule (ADR
+  // 0020). Drafting those rules anyway wrote a policy about npm's internals —
+  // one line for every file npm unpacked, 2,500 of them for one install —
+  // around the dozen that were about the project's dependencies. Without
+  // `ownScripts`, so what only `run` allows is still drafted and the file
+  // serves both.
   const installer =
-    subcommand === 'guard' || subcommand === 'run'
+    subcommand === 'guard' || subcommand === 'run' || drafting
       ? installerProfile({
           command,
           args: commandArgs,
@@ -661,7 +670,11 @@ export async function run(argv: readonly string[]): Promise<number> {
   }
 
   if (drafting) {
-    writeDraft(events, outPath);
+    writeDraft(
+      events,
+      outPath,
+      installer !== null && !parsed.strictInstaller ? installer : null,
+    );
     return exitCode;
   }
   if (installedMalware && exitCode === 0) {
@@ -1126,7 +1139,11 @@ function nearestPackageType(directory: string): unknown {
  * looks equally reasonable either way. Saying so at the moment of writing is
  * the only point where someone is definitely paying attention.
  */
-function writeDraft(events: readonly DhEvent[], outPath: string): void {
+function writeDraft(
+  events: readonly DhEvent[],
+  outPath: string,
+  installer: InstallerProfile | null,
+): void {
   const draft = draftPolicy(events, { homeDir: safeHome() });
   writeFileSync(outPath, renderConfig(draft, configFormatFor(outPath)), 'utf8');
 
@@ -1137,6 +1154,15 @@ function writeDraft(events: readonly DhEvent[], outPath: string): void {
       ? '  Nothing needed a rule — the run touched nothing sensitive.\n'
       : `  ${String(packages.length)} package${packages.length === 1 ? '' : 's'} granted what they did: ${packages.join(', ')}\n`,
   );
+
+  // Said, so that what is missing from the file is not a surprise: these are
+  // calls the draft would otherwise have a rule for.
+  const own = installer === null ? [] : setApart(events, installer).apart;
+  if (installer !== null && own.length > 0) {
+    process.stderr.write(
+      `  ${installer.name} itself is not in the draft (${String(own.length)} call${own.length === 1 ? '' : 's'}): \`guard\` and \`run\` let it do its own work, in its own process, with no rule. --strict-installer drafts those too.\n`,
+    );
+  }
 
   const review = draft.notes.filter((note) => note.needsReview.length > 0);
   if (review.length > 0) {
