@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   detectDnsTunnels,
   detectExfilChains,
+  isOrdinaryLocalEndpoint,
   detectTechnique,
   isAgentInstructionPath,
   isAltRuntimeEscape,
@@ -339,6 +340,58 @@ describe('detectExfilChains — secret-read then network by the same dependency'
     expect(chains).toEqual([
       { package: 'evil', secret: '/home/a/.npmrc', sink: 'webhook.site:443' },
     ]);
+  });
+
+  // Found by importing pm2: it reads PM2_SECRET_KEY and its neighbours, then
+  // connects to its own daemon's socket file. Nothing leaves the machine.
+  it.each([
+    '/home/a/.pm2/interactor.sock',
+    './run/app.sock',
+    '../daemon.sock',
+    '\\\\.\\pipe\\interactor.sock',
+    '\\\\?\\pipe\\rpc.sock',
+  ])('does not take a socket file on this machine for the network: %s', (detail) => {
+    expect(
+      detectExfilChains([
+        ev({ capability: 'env.read', detail: 'PM2_SECRET_KEY', sensitive: true }),
+        ev({ capability: 'net.connect', detail }),
+      ]),
+    ).toEqual([]);
+    expect(isOrdinaryLocalEndpoint(detail)).toBe(true);
+  });
+
+  it('still flags the network after a connection to a local socket', () => {
+    expect(
+      detectExfilChains([
+        ev({ capability: 'env.read', detail: 'NPM_TOKEN', sensitive: true }),
+        ev({ capability: 'net.connect', detail: '/home/a/.pm2/interactor.sock' }),
+        ev({ capability: 'net.connect', detail: 'webhook.site:443' }),
+      ]),
+    ).toEqual([{ package: 'evil', secret: 'NPM_TOKEN', sink: 'webhook.site:443' }]);
+  });
+
+  // A container runtime's control socket is a way out of the machine's rules.
+  it.each(['/var/run/docker.sock', '/run/podman/podman.sock'])(
+    'keeps a control socket as a sink: %s',
+    (detail) => {
+      expect(
+        detectExfilChains([
+          ev({ capability: 'fs.read', detail: '/home/a/.npmrc', sensitive: true }),
+          ev({ capability: 'net.connect', detail }),
+        ]),
+      ).toEqual([{ package: 'evil', secret: '/home/a/.npmrc', sink: detail }]);
+    },
+  );
+
+  it.each([
+    'webhook.site:443',
+    '203.0.113.42:4444',
+    'https://collector.example/x',
+    'udp://198.51.100.7:53',
+    '[2001:db8::1]:443',
+    'localhost:6379',
+  ])('never takes a network target for a local one: %s', (detail) => {
+    expect(isOrdinaryLocalEndpoint(detail)).toBe(false);
   });
 
   it('does not flag network BEFORE the secret read (causal order matters)', () => {

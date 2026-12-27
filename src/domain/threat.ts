@@ -17,7 +17,7 @@ import type { Capability } from './capability.js';
 import type { DhEvent } from './event.js';
 import type { Origin } from './origin.js';
 import { extractHost, extractPort } from './host.js';
-import { isAiCredentialPath } from './sensitivity.js';
+import { isAiCredentialPath, isSensitivePath } from './sensitivity.js';
 import { parseFlow } from './flow.js';
 
 /** A recognised attack technique. */
@@ -1339,6 +1339,31 @@ export interface ExfilChain {
 }
 
 /**
+ * True when a connection's target is a socket file or a named pipe on this
+ * machine, and not one that controls something (`docker.sock`).
+ *
+ * Such a connection leaves nothing: the other end is a process here. pm2 is
+ * why this is said out loud — importing it reads `PM2_SECRET_KEY` and its
+ * neighbours (unset on most machines) and then connects to
+ * `~/.pm2/interactor.sock`, its own daemon, and that was reported as "read a
+ * secret, then reached the network" for one of the most installed packages on
+ * the registry. The connection is still a row in the report; it is only not
+ * the second half of an exfiltration.
+ *
+ * A host never starts with `/` or `.` + `/`, and a URL has its scheme before
+ * the first slash, so the test cannot take a network target for a path. A
+ * container runtime's control socket stays in: talking to it is a way out.
+ */
+export function isOrdinaryLocalEndpoint(detail: string): boolean {
+  const local =
+    detail.startsWith('/') ||
+    detail.startsWith('./') ||
+    detail.startsWith('../') ||
+    /^\\\\[.?]\\pipe\\/i.test(detail);
+  return local && !isSensitivePath(detail);
+}
+
+/**
  * The behavioural signature every credential-stealer shares, whatever the sink:
  * the same dependency **reads a secret and then reaches the network**. This is
  * host-agnostic (no rotating blocklist) and campaign-agnostic (Shai-Hulud,
@@ -1367,7 +1392,8 @@ export function detectExfilChains(events: readonly DhEvent[]): ExfilChain[] {
       (event.capability === 'fs.read' || event.capability === 'env.read') &&
       event.sensitive;
     const reachedNetwork =
-      event.capability === 'net.connect' || event.capability === 'net.resolve';
+      (event.capability === 'net.connect' || event.capability === 'net.resolve') &&
+      !isOrdinaryLocalEndpoint(event.detail);
 
     if (readSecret && !firstSecretRead.has(pkg)) {
       firstSecretRead.set(pkg, event.detail);

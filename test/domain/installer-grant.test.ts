@@ -58,6 +58,9 @@ const INSTALL: readonly (readonly [Capability, string])[] = [
   ],
   ['fs.write', `${PROJECT}/node_modules/is-number/package.json`],
   ['fs.write', `${PROJECT}/node_modules/is-number/index.js`],
+  // The CI files packages ship, unpacked like any other file.
+  ['fs.write', `${PROJECT}/node_modules/pump/.travis.yml`],
+  ['fs.write', `${PROJECT}/node_modules/fast-uri/.github/workflows/ci.yml`],
   ['fs.write', '/home/you/.npm/_npx/abc123/node_modules/semver/package.json'],
   ['process.spawn', 'sh -c node setup.js'],
   ['process.spawn', `${ROOT}/dist/worker.js`],
@@ -76,7 +79,7 @@ const NEVER: readonly (readonly [Capability, string])[] = [
   ['fs.write', '/home/you/.npmrc'],
   ['fs.write', '/home/you/.bashrc'],
   ['fs.write', `${PROJECT}/.github/workflows/ci.yml`],
-  ['fs.write', `${PROJECT}/node_modules/left-pad/.github/workflows/ci.yml`],
+  ['fs.write', '/elsewhere/node_modules/left-pad/.travis.yml'],
   ['fs.write', '/elsewhere/node_modules/left-pad/package.json'],
   ['fs.executable', '/home/you/.solidity/linux_amd64'],
   ['fs.executable', '/tmp/payload'],

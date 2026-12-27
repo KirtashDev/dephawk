@@ -1,0 +1,158 @@
+# Packages surveyed for docs/what-popular-packages-do.md.
+#
+# Chosen by hand, not by rank: names most Node developers have installed, all
+# with years of history, across the kinds of thing people depend on. Packages
+# whose install downloads a browser or a desktop runtime (puppeteer,
+# playwright, electron, cypress) are left out for size; Puppeteer and
+# Playwright are covered separately in the write-up.
+
+# utilities
+lodash
+underscore
+ramda
+async
+bluebird
+uuid
+nanoid
+semver
+minimist
+yargs
+commander
+debug
+chalk
+colors
+ora
+inquirer
+glob
+rimraf
+mkdirp
+fs-extra
+chokidar
+execa
+shelljs
+cross-env
+dotenv
+qs
+mime
+form-data
+classnames
+tslib
+core-js
+immer
+rxjs
+
+# dates and data
+moment
+dayjs
+date-fns
+luxon
+yaml
+js-yaml
+ajv
+joi
+zod
+validator
+marked
+handlebars
+ejs
+pug
+cheerio
+jsdom
+
+# http and servers
+axios
+node-fetch
+got
+superagent
+express
+koa
+fastify
+cors
+body-parser
+helmet
+morgan
+multer
+ws
+socket.io
+jsonwebtoken
+passport
+nodemailer
+
+# logging and observability
+winston
+pino
+@sentry/node
+
+# databases
+mongoose
+pg
+mysql2
+redis
+ioredis
+sequelize
+knex
+prisma
+@prisma/client
+sqlite3
+better-sqlite3
+
+# frameworks and ui
+react
+react-dom
+vue
+svelte
+next
+@angular/core
+redux
+mobx
+styled-components
+graphql
+
+# build and language tools
+typescript
+esbuild
+@swc/core
+rollup
+webpack
+vite
+postcss
+autoprefixer
+tailwindcss
+sass
+@babel/core
+ts-node
+tsx
+nx
+turbo
+lerna
+
+# testing and linting
+jest
+vitest
+mocha
+chai
+sinon
+eslint
+prettier
+husky
+lint-staged
+nodemon
+pm2
+
+# native and install-script packages
+sharp
+bcrypt
+bcryptjs
+argon2
+protobufjs
+es5-ext
+fsevents
+node-gyp
+
+# cloud and ai sdks
+@aws-sdk/client-s3
+firebase
+stripe
+openai
+@anthropic-ai/sdk
+langchain

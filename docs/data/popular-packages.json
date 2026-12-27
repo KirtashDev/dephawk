@@ -1,0 +1,1499 @@
+{
+  "date": "2026-12-27",
+  "dephawk": "0.19.1",
+  "node": "v24.19.0",
+  "platform": "darwin-arm64",
+  "minReleaseAgeDays": 7,
+  "packages": [
+    {
+      "package": "lodash",
+      "seconds": 1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "underscore",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "ramda",
+      "seconds": 1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "async",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "bluebird",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "uuid",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "nanoid",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "semver",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "minimist",
+      "seconds": 0.4,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "yargs",
+      "seconds": 0.8,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "commander",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "debug",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "chalk",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "colors",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "ora",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "inquirer",
+      "seconds": 1.3,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "glob",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "rimraf",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "mkdirp",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "fs-extra",
+      "seconds": 0.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "chokidar",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "execa",
+      "seconds": 0.8,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "shelljs",
+      "seconds": 1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "cross-env",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "dotenv",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "qs",
+      "seconds": 0.8,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "mime",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "form-data",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "classnames",
+      "seconds": 0.4,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "tslib",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "core-js",
+      "seconds": 2.3,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "immer",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "rxjs",
+      "seconds": 1.8,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "moment",
+      "seconds": 0.8,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "dayjs",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "date-fns",
+      "seconds": 4.1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "luxon",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "yaml",
+      "seconds": 0.9,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "js-yaml",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "ajv",
+      "seconds": 2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "joi",
+      "seconds": 1.4,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "zod",
+      "seconds": 1.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "validator",
+      "seconds": 1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "marked",
+      "seconds": 0.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "handlebars",
+      "seconds": 1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "handlebars",
+          "capability": "code.eval",
+          "detail": "require.extensions[.handlebars]"
+        },
+        {
+          "package": "handlebars",
+          "capability": "code.eval",
+          "detail": "require.extensions[.hbs]"
+        }
+      ]
+    },
+    {
+      "package": "ejs",
+      "seconds": 0.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "pug",
+      "seconds": 2.4,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "cheerio",
+      "seconds": 1.9,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "jsdom",
+      "seconds": 3.1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "axios",
+      "seconds": 1.2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "node-fetch",
+      "seconds": 0.8,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "got",
+      "seconds": 1.2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "superagent",
+      "seconds": 1.4,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "express",
+      "seconds": 1.2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "koa",
+      "seconds": 1.3,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "fastify",
+      "seconds": 3.1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "cors",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "body-parser",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "helmet",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "morgan",
+      "seconds": 0.9,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "multer",
+      "seconds": 0.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "ws",
+      "seconds": 0.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "socket.io",
+      "seconds": 1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "jsonwebtoken",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "passport",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "nodemailer",
+      "seconds": 0.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "winston",
+      "seconds": 1.3,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "pino",
+      "seconds": 0.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "@sentry/node",
+      "seconds": 3.8,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "mongoose",
+      "seconds": 2.1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "bson",
+          "capability": "code.eval",
+          "detail": "new WebAssembly.Module"
+        },
+        {
+          "package": "bson",
+          "capability": "code.eval",
+          "detail": "new WebAssembly.Instance"
+        }
+      ]
+    },
+    {
+      "package": "pg",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "mysql2",
+      "seconds": 0.9,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "long",
+          "capability": "code.eval",
+          "detail": "new WebAssembly.Module"
+        },
+        {
+          "package": "long",
+          "capability": "code.eval",
+          "detail": "new WebAssembly.Instance"
+        }
+      ]
+    },
+    {
+      "package": "redis",
+      "seconds": 3,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "ioredis",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "sequelize",
+      "seconds": 2.2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "knex",
+      "seconds": 1.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "prisma",
+      "seconds": 11.9,
+      "techniques": ["executable-drop"],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "@prisma/fetch-engine",
+          "capability": "net.connect",
+          "detail": "https://binaries.prisma.sh/all_commits/d1b3f377ca835d73fd50954a5e22128b9ebdd6b8/darwin-arm64/schema-engine.gz.sha256"
+        },
+        {
+          "package": "@prisma/fetch-engine",
+          "capability": "net.connect",
+          "detail": "binaries.prisma.sh:443"
+        },
+        {
+          "package": "@prisma/fetch-engine",
+          "capability": "net.resolve",
+          "detail": "binaries.prisma.sh"
+        },
+        {
+          "package": "@prisma/fetch-engine",
+          "capability": "net.connect",
+          "detail": "https://binaries.prisma.sh/all_commits/d1b3f377ca835d73fd50954a5e22128b9ebdd6b8/darwin-arm64/schema-engine.sha256"
+        },
+        {
+          "package": "@prisma/fetch-engine",
+          "capability": "net.connect",
+          "detail": "binaries.prisma.sh:443"
+        },
+        {
+          "package": "@prisma/fetch-engine",
+          "capability": "net.resolve",
+          "detail": "binaries.prisma.sh"
+        },
+        {
+          "package": "@prisma/fetch-engine",
+          "capability": "net.connect",
+          "detail": "https://binaries.prisma.sh/all_commits/d1b3f377ca835d73fd50954a5e22128b9ebdd6b8/darwin-arm64/schema-engine.gz"
+        },
+        {
+          "package": "@prisma/fetch-engine",
+          "capability": "fs.executable",
+          "detail": "~/.cache/prisma/master/d1b3f377ca835d73fd50954a5e22128b9ebdd6b8/darwin-arm64/schema-engine",
+          "technique": "executable-drop"
+        }
+      ]
+    },
+    {
+      "package": "@prisma/client",
+      "seconds": 2.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "sqlite3",
+      "seconds": 2.4,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "simple-get",
+          "capability": "net.connect",
+          "detail": "https://github.com/TryGhost/node-sqlite3/releases/download/v6.0.1/sqlite3-v6.0.1-napi-v6-darwin-arm64.tar.gz"
+        },
+        {
+          "package": "simple-get",
+          "capability": "net.connect",
+          "detail": "github.com:443"
+        },
+        {
+          "package": "simple-get",
+          "capability": "net.resolve",
+          "detail": "github.com"
+        },
+        {
+          "package": "simple-get",
+          "capability": "net.connect",
+          "detail": "https://release-assets.githubusercontent.com/github-production-release-asset/1367055/8f051379-10c7-4c07-be68-95f2e59473f8?…"
+        },
+        {
+          "package": "simple-get",
+          "capability": "net.connect",
+          "detail": "release-assets.githubusercontent.com:443"
+        },
+        {
+          "package": "simple-get",
+          "capability": "net.resolve",
+          "detail": "release-assets.githubusercontent.com"
+        },
+        {
+          "package": "bindings",
+          "capability": "process.native",
+          "detail": "<sandbox>/node_modules/sqlite3/build/Release/node_sqlite3.node"
+        }
+      ]
+    },
+    {
+      "package": "better-sqlite3",
+      "seconds": 1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "react",
+      "seconds": 0.4,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "react-dom",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "vue",
+      "seconds": 1.2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "svelte",
+      "seconds": 2.2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "next",
+      "seconds": 9.9,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "next",
+          "capability": "code.eval",
+          "detail": "Module._resolveFilename (loader hook)"
+        },
+        {
+          "package": "next",
+          "capability": "env.read",
+          "detail": "NEXT_PRIVATE_PROMPT_OUTPUT"
+        },
+        {
+          "package": "next",
+          "capability": "env.read",
+          "detail": "NEXT_PRIVATE_CDN_CONSUMED_SWR_CACHE_CONTROL"
+        },
+        {
+          "package": "next",
+          "capability": "env.read",
+          "detail": "NEXT_PRIVATE_STANDALONE"
+        },
+        {
+          "package": "next",
+          "capability": "env.read",
+          "detail": "NEXT_PRIVATE_TRACE_ID"
+        }
+      ]
+    },
+    {
+      "package": "@angular/core",
+      "seconds": 1.8,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "redux",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "mobx",
+      "seconds": 0.8,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "styled-components",
+      "seconds": 1.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "graphql",
+      "seconds": 1.3,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "typescript",
+      "seconds": 1.3,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "esbuild",
+      "seconds": 1.2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "esbuild",
+          "capability": "process.spawn",
+          "detail": "<sandbox>/node_modules/esbuild/bin/esbuild --version"
+        }
+      ]
+    },
+    {
+      "package": "@swc/core",
+      "seconds": 2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "@swc/core",
+          "capability": "process.native",
+          "detail": "<sandbox>/node_modules/@swc/core-darwin-arm64/swc.darwin-arm64.node"
+        },
+        {
+          "package": "@swc/core",
+          "capability": "process.native",
+          "detail": "<sandbox>/node_modules/@swc/core-darwin-arm64/swc.darwin-arm64.node"
+        }
+      ]
+    },
+    {
+      "package": "rollup",
+      "seconds": 1.3,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "rollup",
+          "capability": "process.native",
+          "detail": "<sandbox>/node_modules/@rollup/rollup-darwin-arm64/rollup.darwin-arm64.node"
+        }
+      ]
+    },
+    {
+      "package": "webpack",
+      "seconds": 3,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "vite",
+      "seconds": 7.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "rolldown",
+          "capability": "process.native",
+          "detail": "<sandbox>/node_modules/@rolldown/binding-darwin-arm64/rolldown-binding.darwin-arm64.node"
+        }
+      ]
+    },
+    {
+      "package": "postcss",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "autoprefixer",
+      "seconds": 1.2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "tailwindcss",
+      "seconds": 0.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "sass",
+      "seconds": 0.8,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "@babel/core",
+      "seconds": 1.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "ts-node",
+      "seconds": 1.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "ts-node",
+          "capability": "code.eval",
+          "detail": "Object.getOwnPropertyNames(globalThis)"
+        }
+      ]
+    },
+    {
+      "package": "tsx",
+      "seconds": 1.1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "esbuild",
+          "capability": "process.spawn",
+          "detail": "<sandbox>/node_modules/esbuild/bin/esbuild --version"
+        },
+        {
+          "package": "tsx",
+          "capability": "net.connect",
+          "detail": "<tmp>/tsx-501/8994.pipe"
+        },
+        {
+          "package": "tsx",
+          "capability": "code.eval",
+          "detail": "Module._resolveFilename (loader hook)"
+        },
+        {
+          "package": "tsx",
+          "capability": "code.eval",
+          "detail": "require.extensions[.js]"
+        },
+        {
+          "package": "tsx",
+          "capability": "code.eval",
+          "detail": "require.extensions[.ts]"
+        },
+        {
+          "package": "tsx",
+          "capability": "code.eval",
+          "detail": "require.extensions[.tsx]"
+        },
+        {
+          "package": "tsx",
+          "capability": "code.eval",
+          "detail": "require.extensions[.jsx]"
+        },
+        {
+          "package": "tsx",
+          "capability": "code.eval",
+          "detail": "require.extensions[.mjs]"
+        },
+        {
+          "package": "tsx",
+          "capability": "net.connect",
+          "detail": "<tmp>/tsx-501/8994.pipe"
+        },
+        {
+          "package": "tsx",
+          "capability": "code.eval",
+          "detail": "Module._resolveFilename (loader hook)"
+        },
+        {
+          "package": "tsx",
+          "capability": "code.eval",
+          "detail": "module.registerHooks (loader hook)"
+        },
+        {
+          "package": "tsx",
+          "capability": "code.eval",
+          "detail": "WebAssembly.compile"
+        },
+        {
+          "package": "tsx",
+          "capability": "code.eval",
+          "detail": "WebAssembly.compile"
+        },
+        {
+          "package": "tsx",
+          "capability": "code.eval",
+          "detail": "WebAssembly.instantiate"
+        },
+        {
+          "package": "tsx",
+          "capability": "code.eval",
+          "detail": "WebAssembly.instantiate"
+        }
+      ]
+    },
+    {
+      "package": "nx",
+      "seconds": 4.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "nx",
+          "capability": "env.read",
+          "detail": "NX_CLOUD_AUTH_TOKEN"
+        },
+        {
+          "package": "nx",
+          "capability": "env.read",
+          "detail": "NX_CLOUD_ACCESS_TOKEN"
+        },
+        {
+          "package": "nx",
+          "capability": "env.read",
+          "detail": "NX_WORKSPACE_REPO_KEY"
+        },
+        {
+          "package": "nx",
+          "capability": "process.spawn",
+          "detail": "git remote -v"
+        },
+        {
+          "package": "nx",
+          "capability": "process.spawn",
+          "detail": "git rev-parse --is-shallow-repository"
+        },
+        {
+          "package": "nx",
+          "capability": "process.spawn",
+          "detail": "git rev-list --max-parents=0 HEAD"
+        },
+        {
+          "package": "nx",
+          "capability": "code.eval",
+          "detail": "Module._load (loader hook)"
+        },
+        {
+          "package": "nx",
+          "capability": "process.native",
+          "detail": "/private/tmp/.nx/501/native-cache/24.1.1/24.1.1-fd56e1d40938-nx.darwin-arm64.node"
+        },
+        {
+          "package": "nx",
+          "capability": "code.eval",
+          "detail": "Module._load (loader hook)"
+        },
+        {
+          "package": "nx",
+          "capability": "code.eval",
+          "detail": "Module._load (loader hook)"
+        },
+        {
+          "package": "nx",
+          "capability": "process.native",
+          "detail": "/private/tmp/.nx/501/native-cache/24.1.1/24.1.1-fd56e1d40938-nx.darwin-arm64.node"
+        },
+        {
+          "package": "nx",
+          "capability": "code.eval",
+          "detail": "Module._load (loader hook)"
+        },
+        {
+          "package": "dotenv",
+          "capability": "env.read",
+          "detail": "DOTENV_KEY"
+        },
+        {
+          "package": "nx",
+          "capability": "env.read",
+          "detail": "NX_WORKSPACE_REPO_KEY"
+        },
+        {
+          "package": "nx",
+          "capability": "process.spawn",
+          "detail": "git remote -v"
+        },
+        {
+          "package": "nx",
+          "capability": "process.spawn",
+          "detail": "git rev-parse --is-shallow-repository"
+        },
+        {
+          "package": "nx",
+          "capability": "process.spawn",
+          "detail": "git rev-list --max-parents=0 HEAD"
+        },
+        {
+          "package": "nx",
+          "capability": "process.memory",
+          "detail": "process.report.reportOnFatalError"
+        },
+        {
+          "package": "nx",
+          "capability": "process.memory",
+          "detail": "process.report.directory"
+        }
+      ]
+    },
+    {
+      "package": "turbo",
+      "seconds": 2.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "turbo",
+          "capability": "process.spawn",
+          "detail": "<sandbox>/node_modules/@turbo/darwin-arm64/bin/turbo"
+        }
+      ]
+    },
+    {
+      "package": "lerna",
+      "seconds": 10.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "nx",
+          "capability": "env.read",
+          "detail": "NX_CLOUD_AUTH_TOKEN"
+        },
+        {
+          "package": "nx",
+          "capability": "env.read",
+          "detail": "NX_CLOUD_ACCESS_TOKEN"
+        },
+        {
+          "package": "nx",
+          "capability": "env.read",
+          "detail": "NX_WORKSPACE_REPO_KEY"
+        },
+        {
+          "package": "nx",
+          "capability": "process.spawn",
+          "detail": "git remote -v"
+        },
+        {
+          "package": "nx",
+          "capability": "process.spawn",
+          "detail": "git rev-parse --is-shallow-repository"
+        },
+        {
+          "package": "nx",
+          "capability": "process.spawn",
+          "detail": "git rev-list --max-parents=0 HEAD"
+        },
+        {
+          "package": "nx",
+          "capability": "code.eval",
+          "detail": "Module._load (loader hook)"
+        },
+        {
+          "package": "nx",
+          "capability": "process.native",
+          "detail": "/private/tmp/.nx/501/native-cache/24.1.1/24.1.1-09e5b5455bb2-nx.darwin-arm64.node"
+        },
+        {
+          "package": "nx",
+          "capability": "code.eval",
+          "detail": "Module._load (loader hook)"
+        },
+        {
+          "package": "nx",
+          "capability": "code.eval",
+          "detail": "Module._load (loader hook)"
+        },
+        {
+          "package": "nx",
+          "capability": "process.native",
+          "detail": "/private/tmp/.nx/501/native-cache/24.1.1/24.1.1-09e5b5455bb2-nx.darwin-arm64.node"
+        },
+        {
+          "package": "nx",
+          "capability": "code.eval",
+          "detail": "Module._load (loader hook)"
+        },
+        {
+          "package": "nx",
+          "capability": "env.read",
+          "detail": "NX_WORKSPACE_REPO_KEY"
+        },
+        {
+          "package": "nx",
+          "capability": "process.spawn",
+          "detail": "git remote -v"
+        },
+        {
+          "package": "nx",
+          "capability": "process.spawn",
+          "detail": "git rev-parse --is-shallow-repository"
+        },
+        {
+          "package": "nx",
+          "capability": "process.spawn",
+          "detail": "git rev-list --max-parents=0 HEAD"
+        },
+        {
+          "package": "nx",
+          "capability": "env.read",
+          "detail": "NX_CLOUD_AUTH_TOKEN"
+        },
+        {
+          "package": "nx",
+          "capability": "env.read",
+          "detail": "NX_CLOUD_ACCESS_TOKEN"
+        },
+        {
+          "package": "handlebars",
+          "capability": "code.eval",
+          "detail": "require.extensions[.handlebars]"
+        },
+        {
+          "package": "handlebars",
+          "capability": "code.eval",
+          "detail": "require.extensions[.hbs]"
+        }
+      ]
+    },
+    {
+      "package": "jest",
+      "seconds": 5.9,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "vitest",
+      "seconds": 2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "mocha",
+      "seconds": 1.3,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "chai",
+      "seconds": 0.4,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "sinon",
+      "seconds": 1.4,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "eslint",
+      "seconds": 1.8,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "prettier",
+      "seconds": 0.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "husky",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "lint-staged",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "nodemon",
+      "seconds": 1.4,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "pstree.remy",
+          "capability": "process.spawn",
+          "detail": "ps"
+        },
+        {
+          "package": "pstree.remy",
+          "capability": "process.spawn",
+          "detail": "ps"
+        }
+      ]
+    },
+    {
+      "package": "pm2",
+      "seconds": 2.9,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "pm2",
+          "capability": "env.read",
+          "detail": "PM2_IO_ACCESS_TOKEN"
+        },
+        {
+          "package": "pm2",
+          "capability": "env.read",
+          "detail": "KEYMETRICS_SECRET"
+        },
+        {
+          "package": "pm2",
+          "capability": "env.read",
+          "detail": "PM2_SECRET_KEY"
+        },
+        {
+          "package": "pm2",
+          "capability": "env.read",
+          "detail": "SECRET_KEY"
+        },
+        {
+          "package": "pm2",
+          "capability": "env.read",
+          "detail": "PM2_PUBLIC_KEY"
+        },
+        {
+          "package": "pm2",
+          "capability": "env.read",
+          "detail": "PUBLIC_KEY"
+        },
+        {
+          "package": "pm2",
+          "capability": "net.connect",
+          "detail": "~/.pm2/interactor.sock"
+        },
+        {
+          "package": "pm2",
+          "capability": "net.connect",
+          "detail": "~/.pm2/interactor.sock"
+        }
+      ]
+    },
+    {
+      "package": "sharp",
+      "seconds": 1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "@img/sharp-darwin-arm64",
+          "capability": "process.native",
+          "detail": "<sandbox>/node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64-0.35.6.node"
+        }
+      ]
+    },
+    {
+      "package": "bcrypt",
+      "seconds": 1.2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "node-gyp-build",
+          "capability": "process.spawn",
+          "detail": "node-gyp-build-test"
+        },
+        {
+          "package": "node-gyp-build",
+          "capability": "process.spawn",
+          "detail": "node-gyp-build-test"
+        },
+        {
+          "package": "node-gyp-build",
+          "capability": "process.native",
+          "detail": "<sandbox>/node_modules/bcrypt/prebuilds/darwin-arm64/bcrypt.node"
+        },
+        {
+          "package": "node-gyp-build",
+          "capability": "process.native",
+          "detail": "<sandbox>/node_modules/bcrypt/prebuilds/darwin-arm64/bcrypt.node"
+        }
+      ]
+    },
+    {
+      "package": "bcryptjs",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "argon2",
+      "seconds": 1.2,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "cross-spawn",
+          "capability": "process.spawn",
+          "detail": "node-gyp-build"
+        },
+        {
+          "package": "node-gyp-build",
+          "capability": "process.spawn",
+          "detail": "node-gyp-build-test"
+        },
+        {
+          "package": "node-gyp-build",
+          "capability": "process.spawn",
+          "detail": "node-gyp-build-test"
+        },
+        {
+          "package": "node-gyp-build",
+          "capability": "process.native",
+          "detail": "<sandbox>/node_modules/argon2/prebuilds/darwin-arm64/argon2.armv8.glibc.node"
+        },
+        {
+          "package": "node-gyp-build",
+          "capability": "process.native",
+          "detail": "<sandbox>/node_modules/argon2/prebuilds/darwin-arm64/argon2.armv8.glibc.node"
+        }
+      ]
+    },
+    {
+      "package": "protobufjs",
+      "seconds": 0.5,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "long",
+          "capability": "code.eval",
+          "detail": "new WebAssembly.Module"
+        },
+        {
+          "package": "long",
+          "capability": "code.eval",
+          "detail": "new WebAssembly.Instance"
+        }
+      ]
+    },
+    {
+      "package": "es5-ext",
+      "seconds": 1.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "fsevents",
+      "seconds": 0.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "node-gyp",
+      "seconds": 0.9,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "@aws-sdk/client-s3",
+      "seconds": 2.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "firebase",
+      "seconds": 16.1,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "stripe",
+      "seconds": 1.6,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": [
+        {
+          "package": "stripe",
+          "capability": "env.read",
+          "detail": "CLAUDE_CODE_CHILD_SESSION"
+        }
+      ]
+    },
+    {
+      "package": "openai",
+      "seconds": 2.7,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "@anthropic-ai/sdk",
+      "seconds": 3.4,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    },
+    {
+      "package": "langchain",
+      "seconds": 5.4,
+      "techniques": [],
+      "exfiltration": 0,
+      "findings": []
+    }
+  ]
+}

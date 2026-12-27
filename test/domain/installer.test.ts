@@ -74,6 +74,9 @@ describe('what an install does to be an install', () => {
     ['fs.write', `${PROJECT}/node_modules/left-pad/index.js`],
     // Unpacking writes a package.json, which is what manifest tampering is too.
     ['fs.write', `${PROJECT}/node_modules/left-pad/package.json`],
+    // And the CI files packages ship: 23 of them in a real tree of 213.
+    ['fs.write', `${PROJECT}/node_modules/left-pad/.github/workflows/ci.yml`],
+    ['fs.write', `${PROJECT}/node_modules/pump/.travis.yml`],
     // Its credentials, to its registry: what the token in `.npmrc` is for.
     ['data.egress', 'env:NPM_TOKEN → registry.npmjs.org'],
     ['data.egress', 'file:/home/you/.npmrc → registry.npmjs.org:443'],
@@ -99,7 +102,8 @@ describe('what is never set apart, whoever did it', () => {
     ['fs.write', '/home/you/.npmrc'],
     ['fs.write', `${PROJECT}/package.json`],
     ['fs.write', `${PROJECT}/.github/workflows/ci.yml`],
-    ['fs.write', `${PROJECT}/node_modules/left-pad/.github/workflows/ci.yml`],
+    // Another project's packages are not this install's to unpack.
+    ['fs.write', '/elsewhere/node_modules/left-pad/.travis.yml'],
     ['fs.write', `${PROJECT}/node_modules/.bin/../../.git/hooks/pre-commit`],
     ['fs.write', '/home/you/.bashrc'],
     ['fs.write', '/elsewhere/node_modules/left-pad/package.json'],

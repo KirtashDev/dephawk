@@ -5,6 +5,65 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+What 131 popular packages do when they are installed and imported, and the
+four things running that survey found wrong with dephawk itself — one of them
+an install under `--enforce` that failed on an ordinary package. The survey and its data
+are in [`docs/what-popular-packages-do.md`](docs/what-popular-packages-do.md).
+
+### Changed
+
+- **The README is one screen.** It opens with the case that is new — an AI
+  coding agent installing packages with nobody reading — and one command for
+  it. Everything else it held is in [`docs/guide.md`](docs/guide.md),
+  unchanged.
+- **The MCP tool that audits a command counts the package manager's own work
+  and does not list it**, as `guard` does. Asked about `npm install pump`, an
+  agent was told that four packages touched something sensitive across 56
+  calls and that two attack techniques were recognised — all of it npm. The
+  result now says `No dependency touched anything sensitive` and how many of
+  npm's calls are not listed.
+- **`dephawk x --json` and the MCP tools list every call the report in words
+  lists.** They went by "sensitive" alone, so a connection that no policy
+  grants was a row in the text report and absent from the summary: asked what
+  `prisma` does, an agent was told about the file it makes executable and not
+  about the host it downloads it from.
+
+### Fixed
+
+- **`guard --enforce` refused to install a package that ships a CI file.**
+  Old packages have a `.travis.yml` in their tarball and newer ones a
+  `.github/workflows/` directory: 23 such files in a tree of 213 packages.
+  npm unpacking one was named `ci-workflow-persistence` and refused, so
+  `dephawk guard --enforce npm install pump` failed, and so did a clean
+  install of this repository's own dependencies. In observe mode the install
+  listed the Shai-Hulud technique once per file. The package manager may now
+  unpack such a file, as it may a `package.json`; a dependency that writes
+  one is named as before. A write under `node_modules` is now also judged by
+  where a link really leads, so the installer cannot be led to the project's
+  own pipeline through one
+  ([ADR 0028](docs/adr/0028-what-a-package-ships-is-not-a-plant.md)).
+- **`dephawk x` reported npm's own work as the package's.** npm 11 ships
+  `undici`, which compiles its HTTP parser from WebAssembly. Examining
+  `fsevents`, a package with no dependencies, listed a WebAssembly compile by
+  `undici`, and so did five other popular packages. What npm's
+  own code does during the install is now recognised by where npm lives, as
+  `guard` does (ADR 0019), and not only by a list of names. A library of the
+  same name that the package brings is not in npm's directory and is still
+  listed.
+- **A connection to a socket file was reported as "reached the network".**
+  Importing `pm2` reads `PM2_SECRET_KEY` and its neighbours and connects to
+  `~/.pm2/interactor.sock`, its own daemon, and the report said _likely
+  credential exfiltration_. A socket file or a named pipe on this machine is
+  no longer the second half of that finding; the connection is still a row. A
+  container runtime's control socket still counts.
+- **A hook installed with `npx dephawk hooks install` stopped working when
+  npx's cache was cleared**, and a hook that fails does not block: the
+  guardrail was off with nothing saying so. Installed through npx, the hook
+  is now `npx -y dephawk@<version> hook`.
+- **The hook told the agent to run `dephawk guard …`**, which is "command not
+  found" wherever dephawk was only ever run through npx. It says
+  `npx -y dephawk guard …`.
+
 ## [0.19.1] — 2026-12-27
 
 `dephawk init` writes a policy about your dependencies, and one that still

@@ -9,6 +9,11 @@ import {
 } from '../../domain/threat.js';
 import { auditCommand } from '../../composition/monitored-run.js';
 import { examinePackage } from '../../composition/examine-package.js';
+import { installRegistries } from '../../composition/egress.js';
+import { readLockfiles } from '../../composition/advisory-gate.js';
+import { installerProfile } from '../../composition/installer.js';
+import { setApart, type InstallerProfile } from '../../domain/installer.js';
+import { severityOf } from '../reporting/report-model.js';
 
 /**
  * A Model Context Protocol server that exposes dephawk to an AI coding agent, so
@@ -250,7 +255,31 @@ async function auditCommandTool(
   if (!outcome.started) {
     throw new Error(`could not start command: ${argv.join(' ')}`);
   }
-  return JSON.stringify(summarise(argv, outcome.exitCode, outcome.events), null, 2);
+  // What the package manager did to be a package manager is counted, not
+  // listed — as `guard` and `run` do (ADR 0019). An agent asking about
+  // `npm install pump` was told four packages had touched something sensitive
+  // across 56 calls and that two attack techniques were recognised; every one
+  // of those was npm reading its settings, reaching its registry and
+  // unpacking.
+  const directory = cwd ?? process.cwd();
+  const installer = installerProfile({
+    command: argv[0] as string,
+    args: argv.slice(1),
+    env: process.env,
+    cwd: directory,
+    home: process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
+    registries: installRegistries(
+      directory,
+      process.env,
+      readLockfiles(directory).packages,
+      { loopback: true },
+    ),
+  });
+  return JSON.stringify(
+    summariseCommand(argv, outcome.exitCode, outcome.events, installer),
+    null,
+    2,
+  );
 }
 
 interface Finding {
@@ -308,7 +337,10 @@ export function summariseEvents(events: readonly DhEvent[]): EventSummary {
     if (technique !== null) {
       techniques.add(technique);
     }
-    if (!event.sensitive && technique === null) {
+    // The rows the report in words would list: sensitive, or granted by no
+    // policy. Going by `sensitive` alone left out every host a package
+    // reached — the first thing an agent asking "what does this do" needs.
+    if (severityOf(event) === 'normal' && technique === null) {
       continue;
     }
     if (event.package !== null) {
@@ -340,6 +372,30 @@ export function summariseEvents(events: readonly DhEvent[]): EventSummary {
     likelyDnsTunnelExfiltration: detectDnsTunnels(events),
     findings: sensitive,
     dependencyCallCount: dependencyEvents.length,
+  };
+}
+
+/**
+ * The summary of an audited command, with the package manager's own work —
+ * when the command is one — counted and not listed.
+ */
+export function summariseCommand(
+  argv: readonly string[],
+  exitCode: number,
+  events: readonly DhEvent[],
+  installer: InstallerProfile | null,
+): unknown {
+  if (installer === null) {
+    return summarise(argv, exitCode, events);
+  }
+  const split = setApart(events, installer);
+  return {
+    ...(summarise(argv, exitCode, split.shown) as object),
+    packageManagerItself: {
+      name: installer.name,
+      callsNotListed: split.apart.length,
+      note: `What ${installer.name} did to do its own job (its settings and environment, its registry, the files it unpacked) is counted here and not listed. A process it started, a credential file and any other host are always listed.`,
+    },
   };
 }
 
