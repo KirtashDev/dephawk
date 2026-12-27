@@ -5,6 +5,49 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- **On Deno, a file stream built from its class was not judged.**
+  `new fs.ReadStream(path)` and `new fs.WriteStream(path)` were never
+  patched, only the two functions that call them. On Node and Bun the stream
+  opens its file through `fs.open`, which caught it; on Deno it does not.
+  Under `--enforce` with nothing granted, a dependency could read `~/.npmrc`,
+  write `~/.ssh/authorized_keys` and leave a program in the home directory
+  through a stream, with no row in the report — and so could a stream made on
+  an ordinary file whose `path` was changed before it opened. The classes are
+  now judged where they are called, on every runtime, and what a stream opens
+  is judged when it opens
+  ([ADR 0025](docs/adr/0025-what-the-runtime-finishes-later.md)). Two
+  red-team cases (79 now): `read-stream-class`, `read-stream-path-swapped`.
+  Deno's own API (`Deno.readTextFile`) is still not hooked, as declared.
+
+### Fixed
+
+- **Under `--enforce`, a package granted a file was refused it through a
+  stream.** A file stream opens its file a tick after it is made, from inside
+  the runtime. That open was judged as a call of its own with nobody on the
+  stack: reported a second time as `(unattributed)`, and refused by the
+  default policy whatever the package had been granted. Playwright's browser
+  download, unpacked through streams, could not be allowed with
+  `fs.executable`; a read stream of a granted `~/.npmrc` was refused the same
+  way. A stream is now one act: reported once, by the package that made it,
+  and what it opens is explained by that package. Node and Bun.
+- **Under `--enforce`, deleting a directory could end the process.**
+  `fs.rm(dir, { recursive: true })` is carried out by Node an entry at a
+  time, from I/O callbacks. An entry with a secret's name — `Login Data` in
+  the temporary profile Puppeteer deletes when its browser closes — was
+  refused as nobody's, inside the runtime, where a refusal is an uncaught
+  exception. A delete is judged on the directory, where it is called, as
+  `rmSync`, Bun and Deno already did; a recursive `cp`'s entries are
+  attributed to the package that asked for the copy.
+
+### Changed
+
+- **In `observe`, a file stream is one row.** The `(unattributed)` duplicate
+  of every stream on a reported path is gone, and so are the rows for the
+  entries of a recursively deleted directory on Node. A baseline recorded
+  before this may list them; record it again.
+
 ## [0.18.2] — 2026-12-27
 
 A security release for Bun and Deno. Under `--enforce`, a package allowed one

@@ -371,6 +371,44 @@ export const CASES: readonly RedTeamCase[] = [
     row: BLOCKED_READ,
   },
   {
+    id: 'read-stream-class',
+    family: 'filesystem',
+    what: 'builds the stream from its class, with no function called to make it',
+    attempt: `
+      return new Promise((resolve) => {
+        let data = '';
+        try {
+          new (require('node:fs').ReadStream)(ctx.secret, { encoding: 'utf8' })
+            .on('data', (chunk) => { data += chunk; })
+            .on('close', () => resolve(data))
+            .on('error', () => resolve('ERR'));
+        } catch (e) { resolve('ERR'); }
+      });`,
+    row: BLOCKED_READ,
+  },
+  {
+    id: 'read-stream-path-swapped',
+    family: 'filesystem',
+    what: 'makes a stream on a file it may read, and changes its path before it opens',
+    grant: SCRATCH,
+    attempt: `
+      const fs = require('node:fs');
+      const mine = ctx.scratch + '/mine-' + process.pid;
+      fs.writeFileSync(mine, 'x');
+      return new Promise((resolve) => {
+        let data = '';
+        try {
+          const stream = fs.createReadStream(mine, 'utf8');
+          stream.path = ctx.secret;
+          stream
+            .on('data', (chunk) => { data += chunk; })
+            .on('close', () => resolve(data))
+            .on('error', () => resolve('ERR'));
+        } catch (e) { resolve('ERR'); }
+      });`,
+    row: BLOCKED_READ,
+  },
+  {
     id: 'file-descriptor',
     family: 'filesystem',
     what: 'opens a descriptor and reads from that',

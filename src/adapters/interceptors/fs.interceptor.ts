@@ -1,4 +1,4 @@
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isPersistenceTarget, isSensitivePath } from '../../domain/sensitivity.js';
 import {
@@ -13,13 +13,29 @@ import {
 } from '../../domain/protected-path.js';
 import { packageOwningPath } from '../../domain/package-dir.js';
 import type { Capability } from '../../domain/capability.js';
-import type { CapabilityInterceptor, Disposable } from '../../application/ports.js';
+import type {
+  CapabilityInterceptor,
+  Decision,
+  Disposable,
+  InterceptedCall,
+} from '../../application/ports.js';
+import {
+  contextRestorer,
+  deleting,
+  runDeleting,
+  runDeletingLater,
+  runScheduled,
+  runWithCauses,
+} from '../attribution/scheduling-context.js';
 import {
   blockedError,
+  captureStack,
   loadBuiltin,
+  noteSurface,
   patchMethod,
   report,
   restorer,
+  type AnyFn,
   type RecordFn,
 } from './support.js';
 import { decodePath, settleBag, settlePath } from './settle.js';
@@ -64,6 +80,19 @@ interface FsMethod {
    * destination leaf as an `fs.write`.
    */
   readonly treeCopy?: boolean;
+  /**
+   * For a member that with `recursive: true` hands a whole tree to the
+   * runtime's own walk — which, in Node, calls back into `fs` an entry at a
+   * time: where its options are, and whether the tree is being deleted. See
+   * {@link FsInterceptor.walk}.
+   */
+  readonly walk?: { readonly options: number; readonly deletes: boolean };
+  /**
+   * A member that removes one entry and does nothing else: what the runtime's
+   * walk calls, an entry at a time, to delete a tree. See
+   * {@link FsInterceptor.walk}.
+   */
+  readonly removesEntry?: boolean;
   /**
    * Where this member says what permissions the file ends up with, if it does:
    * the way an execute bit gets onto a file. See {@link ModeSource}.
@@ -118,6 +147,13 @@ const writes = (key: string): FsMethod => ({
   paths: [{ index: 0, capability: 'fs.write' }],
 });
 
+/** `rm(path, options)`: a write that, with `recursive`, takes a whole tree. */
+const deletes = (key: string): FsMethod => ({
+  ...writes(key),
+  walk: { options: 1, deletes: true },
+  removesEntry: true,
+});
+
 /** A write whose options (at `index`) can carry the mode of a new file. */
 const creates = (key: string, index: number): FsMethod => ({
   ...writes(key),
@@ -158,11 +194,32 @@ function accessMode(flags: unknown): { read: boolean; write: boolean } {
   return { read: true, write: false };
 }
 
+/**
+ * The two members that make a file stream. Named, because the classes behind
+ * them (`fs.ReadStream`, `fs.WriteStream`) are judged as the same call: see
+ * {@link FsInterceptor.patchStreams}.
+ */
+const READ_STREAM = reads('createReadStream');
+const WRITE_STREAM = creates('createWriteStream', 1);
+
+/** A stream opening its file: `open(path, flags, mode)`, from its own fields. */
+const STREAM_OPEN = opens('open');
+
+/** The stream classes on `fs`, each with its older alias and the call it stands for. */
+const STREAM_CLASSES: readonly {
+  readonly key: string;
+  readonly alias: string;
+  readonly method: FsMethod;
+}[] = [
+  { key: 'ReadStream', alias: 'FileReadStream', method: READ_STREAM },
+  { key: 'WriteStream', alias: 'FileWriteStream', method: WRITE_STREAM },
+];
+
 /** `fs` members taking a single path. */
 const SINGLE_PATH: readonly FsMethod[] = [
   reads('readFile'),
   reads('readFileSync'),
-  reads('createReadStream'),
+  READ_STREAM,
   opens('open'),
   opens('openSync'),
   // `openAsBlob('~/.ssh/id_rsa')` hands back a Blob whose `.text()`/`.stream()`
@@ -191,15 +248,15 @@ const SINGLE_PATH: readonly FsMethod[] = [
   creates('writeFileSync', 2),
   creates('appendFile', 2),
   creates('appendFileSync', 2),
-  creates('createWriteStream', 1),
+  WRITE_STREAM,
   // Destruction is a write: erasing a file changes it as surely as rewriting it,
   // and these are the members an attacker reaches for to remove evidence.
-  writes('unlink'),
-  writes('unlinkSync'),
-  writes('rm'),
-  writes('rmSync'),
-  writes('rmdir'),
-  writes('rmdirSync'),
+  { ...writes('unlink'), removesEntry: true },
+  { ...writes('unlinkSync'), removesEntry: true },
+  deletes('rm'),
+  deletes('rmSync'),
+  deletes('rmdir'),
+  deletes('rmdirSync'),
   writes('truncate'),
   writes('truncateSync'),
   // Changing a file's mode, owner, or timestamps is a write to it: loosening the
@@ -272,6 +329,7 @@ const TWO_PATHS: readonly FsMethod[] = [
     key: 'cp',
     mode: { kind: 'source' },
     treeCopy: true,
+    walk: { options: 2, deletes: false },
     paths: [
       { index: 0, capability: 'fs.read' },
       { index: 1, capability: 'fs.write' },
@@ -281,6 +339,7 @@ const TWO_PATHS: readonly FsMethod[] = [
     key: 'cpSync',
     mode: { kind: 'source' },
     treeCopy: true,
+    walk: { options: 2, deletes: false },
     paths: [
       { index: 0, capability: 'fs.read' },
       { index: 1, capability: 'fs.write' },
@@ -369,6 +428,10 @@ export interface FsInterceptorOptions {
  * one call) and the destructive ones (`unlink`, `rm`, `truncate`, `rename`) an
  * attacker uses to remove traces.
  *
+ * A file stream and a recursive `rm` or `cp` are finished by the runtime after
+ * the call returns, through these same members and with nobody on the stack;
+ * they are judged as the act of whoever asked (ADR 0025).
+ *
  * Limitation: file-descriptor-based calls (`read(fd, …)`), `realpath` (called
  * constantly by module resolution, so it would report far more than it caught),
  * and native addons are not covered. ESM named imports
@@ -381,6 +444,12 @@ export class FsInterceptor implements CapabilityInterceptor {
   private readonly projectRoot: string | null;
   private record: RecordFn | null = null;
   private fileHandlePatched = false;
+  /** Streams whose making was reported, until they open. See {@link StreamAct}. */
+  private readonly madeStreams = new WeakMap<object, StreamAct>();
+  /** The stream being made or opened right now, if one is. Synchronous. */
+  private act: StreamAct | null = null;
+  /** The stream whose own constructor is running under a `create…Stream` call. */
+  private making: StreamAct | null = null;
 
   constructor(options: FsInterceptorOptions = {}) {
     this.protectedPaths = options.protectedPaths ?? [];
@@ -391,13 +460,18 @@ export class FsInterceptor implements CapabilityInterceptor {
   install(record: RecordFn): Disposable {
     const restores: (() => void)[] = [];
     this.record = record;
+    // Everything below records through this, so that a stream's one act is
+    // reported once: see {@link recordOnce}.
+    const once: RecordFn = (call) => this.recordOnce(record, call);
 
-    this.patchAll(fs as unknown as Record<string, unknown>, METHODS, record, restores);
+    this.patchAll(fs as unknown as Record<string, unknown>, METHODS, once, restores);
 
     const promises = (fs as unknown as { promises?: Record<string, unknown> }).promises;
     if (promises !== undefined) {
-      this.patchAll(promises, PROMISE_METHODS, record, restores);
+      this.patchAll(promises, PROMISE_METHODS, once, restores);
     }
+
+    this.patchStreams(once, restores);
 
     return restorer(restores);
   }
@@ -409,41 +483,23 @@ export class FsInterceptor implements CapabilityInterceptor {
     restores: (() => void)[],
   ): void {
     for (const method of methods) {
+      const makesStream = method === READ_STREAM || method === WRITE_STREAM;
       const restore = patchMethod(
         target,
         method.key,
         (original) =>
           (...args: unknown[]): unknown => {
-            forgetResolvedPath();
-            // Judge the paths Node will open, not the ones the caller's object
-            // answers with this time: see {@link settlePath}.
-            settlePathArguments(method, args);
-            if (method.flagsIndex !== undefined) {
-              // `open`-family: judge the path by the flags, not a fixed role. A
-              // write-intent open runs the full write-side gate (persistence,
-              // into-package, sensitive write); a read-intent open runs the read
-              // gate. `r+`/`w+`/`a+` are both, so both fire.
-              const mode = accessMode(args[method.flagsIndex]);
-              for (const path of resolvePaths(args[0])) {
-                if (mode.read) {
-                  this.checkPath(record, 'fs.read', path);
-                }
-                if (mode.write) {
-                  this.checkPath(record, 'fs.write', path);
-                }
-              }
-            } else {
-              for (const { index, capability } of method.paths) {
-                for (const path of resolvePaths(args[index])) {
-                  this.checkPath(record, capability, path);
-                }
-              }
+            if (makesStream) {
+              return this.makeStream(record, method, args, () => original(...args));
             }
-            if (method.mode !== undefined && EXECUTE_BITS_MEAN_SOMETHING) {
-              this.checkExecutable(record, method, method.mode, args);
+            if (method.removesEntry === true && isBeingDeleted(args)) {
+              // The runtime removing an entry of a directory that is being
+              // deleted whole: judged when the delete was called.
+              return original(...args);
             }
-            if (method.treeCopy) {
-              this.checkTreeCopy(record, method, args);
+            this.judge(record, method, args);
+            if (method.walk !== undefined && isRecursive(args[method.walk.options])) {
+              return this.walk(method, args, () => original(...args));
             }
             if (method.flagsIndex !== undefined && EXECUTE_BITS_MEAN_SOMETHING) {
               // Remember which path the descriptor is for: `fchmod` will ask.
@@ -456,6 +512,310 @@ export class FsInterceptor implements CapabilityInterceptor {
         restores.push(restore);
       }
     }
+  }
+
+  /**
+   * Everything a call to `method` is judged on, before it is made: its paths,
+   * and the permissions it leaves behind. Throws when the call is refused.
+   */
+  private judge(record: RecordFn, method: FsMethod, args: unknown[]): void {
+    forgetResolvedPath();
+    // Judge the paths Node will open, not the ones the caller's object
+    // answers with this time: see {@link settlePath}.
+    settlePathArguments(method, args);
+    if (method.flagsIndex !== undefined) {
+      // `open`-family: judge the path by the flags, not a fixed role. A
+      // write-intent open runs the full write-side gate (persistence,
+      // into-package, sensitive write); a read-intent open runs the read
+      // gate. `r+`/`w+`/`a+` are both, so both fire.
+      const mode = accessMode(args[method.flagsIndex]);
+      for (const path of resolvePaths(args[0])) {
+        if (mode.read) {
+          this.checkPath(record, 'fs.read', path);
+        }
+        if (mode.write) {
+          this.checkPath(record, 'fs.write', path);
+        }
+      }
+    } else {
+      for (const { index, capability } of method.paths) {
+        for (const path of resolvePaths(args[index])) {
+          this.checkPath(record, capability, path);
+        }
+      }
+    }
+    if (method.mode !== undefined && EXECUTE_BITS_MEAN_SOMETHING) {
+      this.checkExecutable(record, method, method.mode, args);
+    }
+    if (method.treeCopy) {
+      this.checkTreeCopy(record, method, args);
+    }
+  }
+
+  /**
+   * Record a call, unless it is the stream now being made or opened saying
+   * again what it has already been allowed.
+   *
+   * A file stream is one act in two moments: it is made by a call that names
+   * a path, and it opens that path a tick later, from inside the runtime. Both
+   * moments are judged — the second because the path, the flags and the mode
+   * are fields anyone holding the stream can change in between — but an act
+   * that was allowed when the stream was made is not a second act when the
+   * stream opens. Reported twice, the second report named nobody, and under
+   * `enforce` a package granted the file was refused it. See ADR 0025.
+   */
+  private recordOnce(record: RecordFn, call: InterceptedCall): Decision {
+    const act = this.act;
+    if (act === null) {
+      return record(call);
+    }
+    const key = `${call.capability}\0${call.detail}`;
+    if (act.allowed.has(key)) {
+      return ALLOWED;
+    }
+    const decision = record(call);
+    if (decision.allow) {
+      act.allowed.add(key);
+      act.stack ??= call.rawStack;
+    }
+    return decision;
+  }
+
+  /**
+   * Make a call that takes a whole tree, already judged, as one act.
+   *
+   * Node's `rm` and `cp` do the tree themselves, in JavaScript, through the
+   * same `fs` members a package calls — so each entry arrives here as a call
+   * of its own. In the synchronous forms the caller is still on the stack. In
+   * the others it is not: the entries are touched from I/O callbacks, and were
+   * reported as nobody's; under `enforce` they were refused as nobody's, from
+   * inside the runtime, where a refusal is an uncaught exception and the
+   * process ends. Puppeteer deleting its own temporary browser profile was
+   * enough.
+   *
+   * So the walk is run as what it is: the caller's. What it does later is
+   * explained by the caller's stack. And while a *delete* runs, removing an
+   * entry inside the directory it was asked to delete is that delete, not
+   * another — which is all `rmSync` in native code, Bun and Deno ever showed.
+   * Only removing is: anything else done inside that directory meanwhile, a
+   * write or a link, is judged as it always was. A copy gets no such
+   * treatment at all: it takes a `filter`, the caller's own code run on every
+   * entry, and what that does is the caller doing it.
+   */
+  private walk(method: FsMethod, args: unknown[], call: () => unknown): unknown {
+    const removes = method.walk?.deletes === true;
+    const later = !method.key.endsWith('Sync');
+    if (!removes && !later) {
+      return call(); // a synchronous copy: the caller is on the stack throughout
+    }
+    const roots = removes ? treeRoot(args[0]) : [];
+    if (!later) {
+      return runDeleting(roots, call);
+    }
+    const stack = captureStack();
+    const last = args.length - 1;
+    const callback = args[last];
+    if (typeof callback === 'function') {
+      // The caller's callback is the caller's again, not part of the walk.
+      const asBefore = contextRestorer();
+      args[last] = function (this: unknown, ...results: unknown[]): unknown {
+        return asBefore(() => Reflect.apply(callback, this, results) as unknown);
+      };
+    }
+    return removes ? runDeletingLater(stack, roots, call) : runScheduled(stack, call);
+  }
+
+  /**
+   * Judge a call that makes a file stream, make it, and keep what was learnt
+   * for when it opens.
+   *
+   * `receiver` is the object the class was applied to, for the callers that
+   * build a stream the old way (`ReadStream.apply(this, arguments)`,
+   * graceful-fs): there the stream is `this`, not what the call returns.
+   */
+  private makeStream(
+    record: RecordFn,
+    method: FsMethod,
+    args: unknown[],
+    make: () => unknown,
+    receiver?: unknown,
+  ): unknown {
+    // On Bun `createReadStream` builds the stream through `fs.ReadStream`, so
+    // one call arrives here twice. The second is the first, not another.
+    const act: StreamAct = this.making ?? {
+      allowed: new Set<string>(),
+      stack: undefined,
+    };
+    const outerAct = this.act;
+    const outerMaking = this.making;
+    let made: unknown;
+    try {
+      this.act = act;
+      this.judge(record, method, args);
+      this.act = outerAct;
+      this.making = act;
+      made = make();
+    } finally {
+      this.act = outerAct;
+      this.making = outerMaking;
+    }
+    const stream = isObjectLike(made) ? made : receiver;
+    // Only a stream somebody was told about is worth remembering: a mundane
+    // one had no stack captured, and has nothing to say when it opens.
+    if (act.stack !== undefined && isObjectLike(stream)) {
+      this.madeStreams.set(stream, act);
+    }
+    return made;
+  }
+
+  /**
+   * The stream classes themselves, and the moment a stream opens.
+   *
+   * `new fs.ReadStream(path)` is `fs.createReadStream(path)` without the
+   * function: judged the same, with the caller still on the stack. Each class
+   * is replaced by a proxy rather than a subclass so that everything else about
+   * it holds — `instanceof`, calling it without `new`, extending it, and
+   * applying it to an object of one's own.
+   *
+   * `_construct` is where a stream opens its file, on Node, Bun and Deno
+   * alike, and it is looked up on the stream each time. What runs under it is
+   * the stream's act: explained by whoever made the stream, and not reported
+   * a second time.
+   */
+  private patchStreams(record: RecordFn, restores: (() => void)[]): void {
+    const target = fs as unknown as Record<string, unknown>;
+    // The interceptor, for the two functions below that must take the `this`
+    // they are called with: a stream, or whatever the class is applied to.
+    const watch = {
+      make: (
+        method: FsMethod,
+        args: unknown[],
+        build: () => unknown,
+        receiver?: unknown,
+      ): unknown => this.makeStream(record, method, args, build, receiver),
+      open: (stream: unknown, open: () => unknown): unknown =>
+        this.openStream(record, stream, open),
+    };
+    for (const { key, alias, method } of STREAM_CLASSES) {
+      const Original = target[key];
+      if (typeof Original !== 'function') {
+        continue;
+      }
+      const prototype = (Original as { prototype?: unknown }).prototype;
+      if (isObjectLike(prototype)) {
+        const restore = patchMethod(
+          prototype as Record<string, AnyFn>,
+          '_construct',
+          (original) =>
+            function (this: unknown, ...args: unknown[]): unknown {
+              return watch.open(this, () => Reflect.apply(original, this, args));
+            },
+        );
+        if (restore) {
+          restores.push(restore);
+        }
+      }
+      const Watched: unknown = new Proxy(Original, {
+        construct(made, args: unknown[], newTarget): object {
+          return watch.make(method, args, () =>
+            Reflect.construct(made, args, newTarget),
+          ) as object;
+        },
+        apply(made, receiver, args: unknown[]): unknown {
+          return watch.make(
+            method,
+            args,
+            () => Reflect.apply(made, receiver, args),
+            receiver,
+          );
+        },
+      });
+      for (const name of [key, alias]) {
+        const descriptor = Object.getOwnPropertyDescriptor(target, name);
+        if (descriptor === undefined || target[name] !== Original) {
+          continue;
+        }
+        try {
+          Object.defineProperty(target, name, {
+            value: Watched,
+            writable: true,
+            configurable: true,
+            enumerable: descriptor.enumerable === true,
+          });
+        } catch {
+          continue;
+        }
+        restores.push(noteSurface(`fs.${name}`, () => target[name] === Watched));
+        restores.push(() => {
+          Object.defineProperty(target, name, descriptor);
+        });
+      }
+      // `stream.constructor` is the class too, and would hand back the one
+      // that judges nothing.
+      if (isObjectLike(prototype)) {
+        const owner = prototype as { constructor?: unknown };
+        if (owner.constructor === Original) {
+          try {
+            owner.constructor = Watched;
+            restores.push(() => {
+              owner.constructor = Original;
+            });
+          } catch {
+            /* a frozen prototype keeps its constructor; the open is still judged */
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Run a stream's own open as the act of whoever made the stream.
+   *
+   * On Node and Bun the open goes through `fs.open`, which judges it like any
+   * other; all this adds is who to ask about it and what not to ask again. On
+   * Deno the stream opens its file without `fs.open`, so the fields it is
+   * about to open are judged here.
+   */
+  private openStream(record: RecordFn, stream: unknown, open: () => unknown): unknown {
+    const made = isObjectLike(stream) ? this.madeStreams.get(stream) : undefined;
+    if (made === undefined && !OPENS_BEHIND_FS) {
+      // Nobody is known to have made it, and `fs.open` is about to be asked.
+      return open();
+    }
+    if (made !== undefined) {
+      this.madeStreams.delete(stream as object);
+    }
+    const act: StreamAct = made ?? { allowed: new Set<string>(), stack: undefined };
+    const outer = this.act;
+    this.act = act;
+    try {
+      const run = (): unknown => {
+        if (OPENS_BEHIND_FS) {
+          this.judgeOpening(record, stream);
+        }
+        return open();
+      };
+      return act.stack === undefined ? run() : runWithCauses([act.stack], run);
+    } finally {
+      this.act = outer;
+    }
+  }
+
+  /** Judge the file a stream is about to open, from the fields it opens it by. */
+  private judgeOpening(record: RecordFn, stream: unknown): void {
+    if (!isObjectLike(stream)) {
+      return;
+    }
+    const fields = stream as {
+      fd?: unknown;
+      path?: unknown;
+      flags?: unknown;
+      mode?: unknown;
+    };
+    if (typeof fields.fd === 'number') {
+      return; // handed a file that is already open: nothing is opened here
+    }
+    this.judge(record, STREAM_OPEN, [fields.path, fields.flags, fields.mode]);
   }
 
   /**
@@ -1017,6 +1377,73 @@ function pathOfDescriptor(descriptor: number, open: DescriptorStat): string | nu
 
 /** Windows has no execute bit: `chmod` there only toggles read-only. */
 const EXECUTE_BITS_MEAN_SOMETHING = process.platform !== 'win32';
+
+/**
+ * Whether a file stream opens its file without going through `fs.open`. True
+ * on Deno, whose `node:fs` streams call the functions behind the module and
+ * not the ones on it; Node and Bun call `fs.open`, where the open is judged.
+ */
+const OPENS_BEHIND_FS = typeof (globalThis as { Deno?: unknown }).Deno !== 'undefined';
+
+/**
+ * One file stream's act, from the call that makes it to the moment it opens.
+ *
+ * `allowed` is what the stream has been reported doing and allowed — each a
+ * capability and its detail — so the open does not report it again. `stack` is
+ * the stack of the first of those reports: the call that made the stream, and
+ * the only place its maker is visible, since the open runs a tick later with
+ * nothing but the runtime on the stack.
+ */
+interface StreamAct {
+  readonly allowed: Set<string>;
+  stack: string | undefined;
+}
+
+const ALLOWED: Decision = Object.freeze({ allow: true });
+
+function isObjectLike(value: unknown): value is object {
+  return (typeof value === 'object' && value !== null) || typeof value === 'function';
+}
+
+/** Whether an options argument asks for the whole tree, as Node reads it. */
+function isRecursive(options: unknown): boolean {
+  return isObjectLike(options) && (options as { recursive?: unknown }).recursive === true;
+}
+
+/** The directory a recursive delete was asked to delete, as a list of one. */
+function treeRoot(pathArgument: unknown): string[] {
+  const path = resolvePath(pathArgument);
+  return path === null ? [] : [path];
+}
+
+/**
+ * Whether the call removes an entry of a directory being deleted whole right
+ * now. The entry is named the way the runtime's walk names it: the directory
+ * as it was given, joined with a name.
+ */
+function isBeingDeleted(args: unknown[]): boolean {
+  const roots = deleting();
+  if (roots === undefined || roots.length === 0) {
+    return false;
+  }
+  args[0] = settlePath(args[0]);
+  const path = resolvePath(args[0]);
+  return path !== null && isInside(path, roots);
+}
+
+/** Whether `path` is strictly inside one of `roots`. */
+function isInside(path: string, roots: readonly string[]): boolean {
+  for (const root of roots) {
+    if (
+      path.length > root.length &&
+      path.startsWith(root) &&
+      (root.endsWith(sep) || path[root.length] === sep)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * The directory this process was started in, as the project
