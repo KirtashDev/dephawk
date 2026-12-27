@@ -77,8 +77,11 @@ import {
 } from './composition/harden.js';
 import { PERMISSIVE_POLICY, type Policy, type Mode } from './domain/policy.js';
 import { DEPHAWK_CONFIG_BASENAMES } from './domain/protected-path.js';
-import { FileConfigPolicyLoader } from './adapters/config/policy-loader.js';
-import { renderConfig } from './adapters/config/render-config.js';
+import {
+  ConfigLoadError,
+  FileConfigPolicyLoader,
+} from './adapters/config/policy-loader.js';
+import { renderConfig, type ConfigFormat } from './adapters/config/render-config.js';
 import { shouldColor } from './adapters/reporting/ansi.js';
 import { formatBaselineDiff } from './adapters/reporting/baseline-format.js';
 import { ConsoleReporter } from './adapters/reporting/console-reporter.js';
@@ -396,9 +399,25 @@ export async function run(argv: readonly string[]): Promise<number> {
   // `init` deliberately ignores any existing config and never enforces: it is
   // learning what a run does, and a run that had calls blocked (or allowed by a
   // rule already written) would teach it the wrong thing.
-  const policy = drafting
-    ? PERMISSIVE_POLICY
-    : await new FileConfigPolicyLoader({ configPath, env: loaderEnv }).load();
+  let policy: Policy;
+  try {
+    policy = drafting
+      ? PERMISSIVE_POLICY
+      : await new FileConfigPolicyLoader({ configPath, env: loaderEnv }).load();
+  } catch (error) {
+    if (!(error instanceof ConfigLoadError)) {
+      throw error;
+    }
+    // Nothing is run. The policy that would stand in for this one is observe
+    // mode with nothing denied, and the command would go ahead looking just
+    // like a protected run that found nothing (ADR 0026).
+    process.stderr.write(
+      `dephawk: ${error.message}\n` +
+        'dephawk: nothing was run — without its policy this would be an unprotected run. ' +
+        'Fix the file, or draft it again with `dephawk init --force <command>`.\n',
+    );
+    return 1;
+  }
 
   // Resolve the sibling register.js next to this built CLI. As a file URL it is
   // safe to hand to `--import` (spaces are percent-encoded).
@@ -1060,6 +1079,45 @@ function advisoryModeFrom(value: string | undefined): AdvisoryMode {
 }
 
 /**
+ * The module syntax a drafted policy has to be written in for it to load.
+ *
+ * `.mjs` and `.cjs` say it themselves. Anything else is whatever the nearest
+ * `package.json` makes it: an ES module when that says `"type": "module"`, and
+ * CommonJS otherwise — including when there is none. The draft used to be
+ * `export default` whatever the name, so `--out policy.cjs` wrote a file that
+ * could not be loaded, and a plain `dephawk.config.js` depended on the runtime
+ * guessing the syntax (Node 20.19 and 22.7 do; earlier 20.x does not).
+ */
+export function configFormatFor(outPath: string): ConfigFormat {
+  if (outPath.endsWith('.mjs')) {
+    return 'esm';
+  }
+  if (outPath.endsWith('.cjs')) {
+    return 'cjs';
+  }
+  return nearestPackageType(dirname(outPath)) === 'module' ? 'esm' : 'cjs';
+}
+
+/** The `type` of the closest `package.json` at or above `directory`. */
+function nearestPackageType(directory: string): unknown {
+  for (let current = directory; ; current = dirname(current)) {
+    try {
+      const manifest: unknown = JSON.parse(
+        readFileSync(join(current, 'package.json'), 'utf8'),
+      );
+      return typeof manifest === 'object' && manifest !== null
+        ? (manifest as Record<string, unknown>)['type']
+        : undefined;
+    } catch {
+      // No manifest here (or not one that parses): the one above decides.
+    }
+    if (dirname(current) === current) {
+      return undefined;
+    }
+  }
+}
+
+/**
  * Draft a policy from what the run did, and say plainly what that means.
  *
  * The warning is not boilerplate. Drafting from behaviour grants whatever was
@@ -1070,7 +1128,7 @@ function advisoryModeFrom(value: string | undefined): AdvisoryMode {
  */
 function writeDraft(events: readonly DhEvent[], outPath: string): void {
   const draft = draftPolicy(events, { homeDir: safeHome() });
-  writeFileSync(outPath, renderConfig(draft), 'utf8');
+  writeFileSync(outPath, renderConfig(draft, configFormatFor(outPath)), 'utf8');
 
   const packages = Object.keys(draft.policy.packages);
   process.stderr.write(`\ndephawk: policy drafted at ${outPath}\n`);

@@ -5,6 +5,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- **A policy file that could not be loaded left the run unprotected.** The
+  file was replaced by the permissive policy — observe mode, nothing denied —
+  behind one line on stderr, and the command ran with exit code 0. An
+  `enforce` policy with a stray character in it enforced nothing. Now nothing
+  is run and the exit code is 1, however the file was chosen (`--config`,
+  `DEPHAWK_CONFIG`, or found in the working directory), for `run` and `guard`
+  ([ADR 0026](docs/adr/0026-a-policy-that-does-not-load-stops-the-run.md)).
+  The same goes for three files that loaded and said nothing:
+  `module.export = { … }`, a named export where the default one was meant, and
+  a `mode` that is not `'observe'` or `'enforce'` (`'enforced'` used to mean
+  observe).
+
+### Fixed
+
+- **`dephawk init --out policy.cjs` wrote a file that could not be loaded.**
+  The draft was `export default { … }` whatever the file was called. It is now
+  CommonJS for `.cjs`, an ES module for `.mjs`, and for `dephawk.config.js`
+  whichever the nearest `package.json` makes it — so the default draft also
+  loads on Node 20 before 20.19, which does not guess the syntax of a `.js`
+  file.
+
+### Changed
+
+- **A broken policy file is now a failed run.** If a pipeline turns red on
+  `dephawk: cannot use the policy at …`, the file was already not being
+  applied; the message says what is wrong with it. `dephawk init --force
+<command>` drafts it again without reading the old one.
+- `FileConfigPolicyLoader.load()` rejects with the new `ConfigLoadError`
+  instead of resolving to the permissive policy. Its `warn` option is kept and
+  no longer called.
+
 ## [0.18.3] — 2026-12-27
 
 Found by running Playwright and Puppeteer under `--enforce`. Two fixes for
