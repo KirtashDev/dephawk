@@ -15,11 +15,73 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  * `AsyncLocalStorage` propagates through nested async work for free, so a chain
  * of deferrals keeps pointing at whoever started it.
  */
-const storage = new AsyncLocalStorage<string>();
+const storage = new AsyncLocalStorage<Scheduled>();
+
+/** What a turn knows about how it came to run. */
+interface Scheduled {
+  /** The stack captured where the work was scheduled. */
+  readonly stack: string;
+  /** The directories the runtime is deleting for whoever is on that stack. */
+  readonly deleting?: readonly string[];
+}
 
 /** Run `fn` with `stack` recorded as the scheduling site of the current turn. */
 export function runScheduled<T>(stack: string, fn: () => T): T {
-  return storage.run(stack, fn);
+  return storage.run({ stack }, fn);
+}
+
+/**
+ * The directories being deleted, whole, by the call now in progress — while
+ * the runtime itself is the one deleting them.
+ *
+ * `rm(dir, { recursive: true })` is judged where it is called, on `dir`. Node
+ * then walks the tree with its own code, calling `fs.unlink` and `fs.rmdir` an
+ * entry at a time: later, from an I/O callback, with nobody on the stack. Those
+ * calls are the deletion that was judged, not more deletions — and on Bun, on
+ * Deno, and in Node's own `rmSync` since it moved to native code, they are not
+ * calls at all. See ADR 0025.
+ */
+let deletingNow: readonly string[] | undefined;
+
+/** Run a synchronous delete of `roots`: what it removes inside them is that delete. */
+export function runDeleting<T>(roots: readonly string[], fn: () => T): T {
+  const previous = deletingNow;
+  deletingNow = roots;
+  try {
+    return fn();
+  } finally {
+    deletingNow = previous;
+  }
+}
+
+/**
+ * Start a delete of `roots` that the runtime finishes later, called from
+ * `stack`. The work it goes on to do is explained by that stack, and what it
+ * removes inside `roots` is that delete.
+ */
+export function runDeletingLater<T>(
+  stack: string,
+  roots: readonly string[],
+  fn: () => T,
+): T {
+  return storage.run({ stack, deleting: roots }, fn);
+}
+
+/** The directories the call in progress is deleting, if it is deleting any. */
+export function deleting(): readonly string[] | undefined {
+  return deletingNow ?? storage.getStore()?.deleting;
+}
+
+/**
+ * A function that runs its argument in the context current *now*.
+ *
+ * For handing a result back: a caller's callback, run from inside a context
+ * that was entered for the runtime's own work, would carry that context into
+ * everything the caller does next.
+ */
+export function contextRestorer(): <T>(fn: () => T) => T {
+  const before = storage.getStore();
+  return (fn) => (before === undefined ? storage.exit(fn) : storage.run(before, fn));
 }
 
 /**
@@ -52,7 +114,7 @@ export function runMadeAt<T>(stack: string, fn: () => T): T {
  * running function was made comes first: it is the more specific of the two.
  */
 export function schedulingStack(): string | undefined {
-  return madeAt ?? storage.getStore();
+  return madeAt ?? storage.getStore()?.stack;
 }
 
 /**
