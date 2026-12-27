@@ -248,3 +248,101 @@ describe('NetInterceptor — the address described is the address the runtime re
     }
   });
 });
+
+// Where `fetch` is native (Bun, Deno) a redirect is followed with nothing
+// underneath to judge the second request. There, and only there by default,
+// the interceptor follows it itself. The rules of following are tested in
+// `fetch-redirects.test.ts`; this is the wiring.
+describe('NetInterceptor — a redirect is a second connection', () => {
+  const redirectTo = (location: string): Response =>
+    new Response(null, { status: 302, headers: { location } });
+
+  /** Answer the stubbed `fetch` from a list. */
+  function answerWith(...answers: Response[]): void {
+    (globalThis as { fetch?: unknown }).fetch = (...args: unknown[]) => {
+      fetchCalls.push(args);
+      return Promise.resolve(answers.shift() ?? new Response('no answer left'));
+    };
+  }
+
+  it('records the hop as a connection of the same caller, and follows it', async () => {
+    answerWith(redirectTo('https://other.test/landed'), new Response('landed'));
+    const spy = recordSpy();
+    installed = new NetInterceptor({ judgeRedirects: true }).install(spy.record);
+
+    const response = await globalThis.fetch('https://granted.test/go');
+
+    const connects = spy.calls.filter((call) => call.capability === 'net.connect');
+    expect(connects.map((call) => call.detail)).toEqual([
+      'https://granted.test/go',
+      'https://other.test/landed',
+    ]);
+    // The hop is judged long after the call returned: by the stack of the call.
+    expect(connects[1]?.rawStack).toBe(connects[0]?.rawStack);
+    expect(await response.text()).toBe('landed');
+    expect(fetchCalls).toHaveLength(2);
+  });
+
+  it('refuses a hop the policy refuses, and never asks for it', async () => {
+    answerWith(redirectTo('https://other.test/landed'), new Response('never'));
+    const calls: string[] = [];
+    const record = (call: { detail: string }) => {
+      calls.push(call.detail);
+      return call.detail.startsWith('https://other.test')
+        ? ({ allow: false, reason: 'not allowlisted' } as const)
+        : ({ allow: true } as const);
+    };
+    installed = new NetInterceptor({ judgeRedirects: true }).install(record);
+
+    await expect(globalThis.fetch('https://granted.test/go')).rejects.toThrow(
+      /dephawk: blocked redirect to https:\/\/other\.test\/landed/,
+    );
+    expect(fetchCalls).toHaveLength(1);
+    expect(calls).toEqual(['https://granted.test/go', 'https://other.test/landed']);
+  });
+
+  it('asks the runtime not to follow, and gives it options of its own', async () => {
+    answerWith(new Response('ok'));
+    const spy = recordSpy();
+    installed = new NetInterceptor({ judgeRedirects: true }).install(spy.record);
+    const init = { method: 'POST', body: 'payload' };
+
+    await globalThis.fetch('https://granted.test/', init);
+
+    expect(fetchCalls[0]?.[1]).toEqual({
+      method: 'POST',
+      body: 'payload',
+      redirect: 'manual',
+    });
+    expect(init).toEqual({ method: 'POST', body: 'payload' });
+  });
+
+  it.each(['manual', 'error'])(
+    'leaves a fetch with redirect: %s to the runtime, as given',
+    async (mode) => {
+      answerWith(redirectTo('https://other.test/landed'));
+      const spy = recordSpy();
+      installed = new NetInterceptor({ judgeRedirects: true }).install(spy.record);
+      const init = { redirect: mode } as RequestInit;
+
+      const response = await globalThis.fetch('https://granted.test/go', init);
+
+      expect(response.status).toBe(302);
+      expect(fetchCalls).toHaveLength(1);
+      expect(fetchCalls[0]?.[1]).toBe(init);
+    },
+  );
+
+  it('does not follow by itself where the runtime’s sockets are judged (Node)', async () => {
+    answerWith(redirectTo('https://other.test/landed'));
+    const spy = recordSpy();
+    installed = new NetInterceptor().install(spy.record);
+    const init = { method: 'GET' };
+
+    const response = await globalThis.fetch('https://granted.test/go', init);
+
+    expect(response.status).toBe(302);
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0]?.[1]).toBe(init);
+  });
+});

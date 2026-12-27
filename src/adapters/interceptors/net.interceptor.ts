@@ -9,6 +9,11 @@ import {
   loadBuiltin,
 } from './support.js';
 import { inspectFetch, inspectWebSocketOpen } from './egress-api.js';
+import {
+  fetchJudgingRedirects,
+  fetchOptions,
+  followsRedirects,
+} from './fetch-redirects.js';
 import { genuineHref, hasOwnKeys, settleOwn, toText } from './settle.js';
 import { noteRequest } from './taint.js';
 import { extractHost } from '../../domain/host.js';
@@ -63,11 +68,35 @@ export function asTheRuntimeReads(address: string): string {
  * these entrypoints are not covered; `import { request } from 'http'` named
  * bindings captured before install escape patching.
  */
+export interface NetInterceptorOptions {
+  /**
+   * Follow a `fetch`'s redirects here, judging each hop, instead of leaving
+   * them to the runtime. Defaults to where `fetch` is native — Bun and Deno —
+   * and nothing under it would see the second request. On Node every hop opens
+   * a socket of its own, which the socket interceptor judges.
+   */
+  readonly judgeRedirects?: boolean;
+}
+
+/** Whether `fetch` is the runtime's own, with no `node:net` socket under it. */
+function fetchIsNative(): boolean {
+  return (
+    typeof (globalThis as { Deno?: unknown }).Deno !== 'undefined' ||
+    typeof (process.versions as { bun?: string }).bun === 'string'
+  );
+}
+
 export class NetInterceptor implements CapabilityInterceptor {
   readonly name = 'net';
+  private readonly judgeRedirects: boolean;
+
+  constructor(options: NetInterceptorOptions = {}) {
+    this.judgeRedirects = options.judgeRedirects ?? fetchIsNative();
+  }
 
   install(record: RecordFn): Disposable {
     const restores: (() => void)[] = [];
+    const judgeRedirects = this.judgeRedirects;
 
     for (const [mod, secure] of [
       [http, false],
@@ -119,16 +148,48 @@ export class NetInterceptor implements CapabilityInterceptor {
           return Promise.reject(blockedError(`fetch to ${detail}`, decision.reason));
         }
         noteRequest(null, detail, rawStack);
+        const send = originalFetch as (i: unknown, n?: unknown) => Promise<Response>;
+
+        // Where the runtime would follow a redirect by itself and nothing
+        // under `fetch` would see the second request, the hops are made here:
+        // each address judged, by the caller's own stack, before it is asked
+        // for. See `fetch-redirects.ts`.
+        if (judgeRedirects) {
+          let options: Record<string, unknown> | null;
+          try {
+            options = fetchOptions(init);
+          } catch (error) {
+            return Promise.reject(
+              error instanceof Error ? error : new Error(String(error)),
+            );
+          }
+          if (options !== null && followsRedirects(input, options)) {
+            const refusal = inspectFetch(input, options, detail, record);
+            if (refusal !== null) {
+              return Promise.reject(refusal);
+            }
+            return fetchJudgingRedirects(send, input, options, (address, hop) => {
+              const verdict = record({
+                capability: 'net.connect',
+                detail: address,
+                rawStack,
+              });
+              if (!verdict.allow) {
+                return blockedError(`redirect to ${address}`, verdict.reason);
+              }
+              noteRequest(null, address, rawStack);
+              return inspectFetch(address, hop, address, record);
+            });
+          }
+        }
+
         // Where `fetch` is native (Bun, Deno) this is the only place its
         // headers and body can be read; on Node the socket sees them too.
         const refusal = inspectFetch(input, init, detail, record);
         if (refusal !== null) {
           return Promise.reject(refusal);
         }
-        return (originalFetch as (i: unknown, n?: unknown) => Promise<Response>)(
-          input,
-          init,
-        );
+        return send(input, init);
       }) as typeof fetch;
       globalObj.fetch = patchedFetch;
       restores.push(

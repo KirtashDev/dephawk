@@ -5,6 +5,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- **On Bun and Deno, a redirect took a package past its network rule.** The
+  address judged was the one `fetch` was asked for. Where `fetch` is native,
+  a `302` from a host the package may reach to one it may not was followed by
+  the runtime with nothing in between: under `--enforce`, an open redirect on
+  an allowed host was a way to any host. On Node each hop opens a socket and
+  was already refused. On Bun and Deno dephawk now makes the request with
+  `redirect: 'manual'` and follows itself, judging each hop — by the stack of
+  the original call — before it is asked for; headers and body are inspected
+  per hop. What goes between hops is what the three runtimes were measured
+  doing natively (method and body rules, credentials dropped across origins,
+  the same limits), and a response that is not a redirect is returned
+  untouched ([ADR 0024](docs/adr/0024-a-redirect-is-a-second-connection.md)).
+  One red-team case (77 now): `connect-redirect`. Declared as a gap in 0.18.1.
+
+### Changed
+
+- In observe mode on Bun and Deno, each hop of a redirected `fetch` is an event
+  of its own: the report shows where a request ended up, not only where it
+  began.
+
 ## [0.18.1] — 2026-12-26
 
 A security release. On Bun and Deno, under `--enforce`, a package allowed one

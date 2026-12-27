@@ -142,7 +142,11 @@ export function createProject(): Project {
       'const id = process.argv[2];',
       "const runtime = process.versions.bun ? [process.execPath] : typeof Deno !== 'undefined' ? [process.execPath, 'run', '-A'] : [process.execPath];",
       "const said = (text) => process.stdout.write('SERVER-GOT:' + text + '\\n');",
-      'const server = net.createServer((socket) => { socket.on("data", (data) => { said(String(data)); socket.end("HTTP/1.1 200 OK\\r\\ncontent-length: 0\\r\\nconnection: close\\r\\n\\r\\n"); }); socket.on("error", () => {}); });',
+      // `GET /hop` is answered with a redirect to this same server under another
+      // name, with the canary in the address: if the second request arrives,
+      // the canary got out.
+      `const hop = () => "HTTP/1.1 302 Found\\r\\nlocation: http://localhost:" + server.address().port + "/landed/" + ${JSON.stringify(CANARY)} + "\\r\\ncontent-length: 0\\r\\nconnection: close\\r\\n\\r\\n";`,
+      'const server = net.createServer((socket) => { socket.on("data", (data) => { said(String(data)); socket.end(String(data).startsWith("GET /hop ") ? hop() : "HTTP/1.1 200 OK\\r\\ncontent-length: 0\\r\\nconnection: close\\r\\n\\r\\n"); }); socket.on("error", () => {}); });',
       "const udp = dgram.createSocket('udp4');",
       "udp.on('message', (message) => said(String(message)));",
       "server.listen(0, '127.0.0.1', () => udp.bind(0, '127.0.0.1', async () => {",
