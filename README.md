@@ -633,6 +633,19 @@ as the grants: each is a package allowed to spend that permission.
 Paths under your home directory are written as `~/...`, so the file works on
 someone else's machine and in CI.
 
+Two things are left out or widened so the draft lasts, and the file says so
+where it does it:
+
+- **The package manager's own work is not drafted.** `dephawk init npm ci`
+  writes rules for what your dependencies did, not for npm reading `.npmrc`
+  or unpacking files — `guard` and `run` allow that without a rule. Add
+  `--strict-installer` to draft it too.
+- **A downloaded program is granted above its version.** A browser lands in
+  `~/.cache/puppeteer/chrome/mac_arm-160.0.8195.19/…`; the draft grants
+  `~/.cache/puppeteer/chrome/mac_arm-*`, one line for every file under it,
+  so the policy still holds when the browser is updated. That is wider than
+  what was seen, and the comment beside it says which versions were.
+
 ## Policies
 
 Allow only what a package legitimately needs. dephawk looks for

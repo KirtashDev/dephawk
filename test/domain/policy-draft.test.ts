@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { draftPolicy } from '../../src/domain/policy-draft.js';
+import { draftPolicy, programGrants } from '../../src/domain/policy-draft.js';
+import { pathMatches } from '../../src/domain/path-glob.js';
 import { createEvent, type DhEvent } from '../../src/domain/event.js';
 
 function denied(partial: Partial<Parameters<typeof createEvent>[0]> = {}): DhEvent {
@@ -286,5 +287,105 @@ describe('draftPolicy — a program left outside the project', () => {
     const note = draft.notes.find((each) => each.package === 'playwright');
     expect(note?.needsReview).toContain('fs.executable');
     expect(note?.observations.join(' ')).toMatch(/executable, outside the project/);
+  });
+
+  // A downloaded program's path has its version in it, and a draft that grants
+  // that path refuses the same package the day the browser is updated.
+  const CHROME = '/home/alice/.cache/puppeteer/chrome/mac_arm-160.0.8195.19';
+  const program = (detail: string) =>
+    denied({ capability: 'fs.executable', package: 'browsers', detail });
+
+  it('grants the directory whatever its version, once, for every file under it', () => {
+    const draft = draftPolicy(
+      [
+        program(`${CHROME}/chrome-mac-arm64/Chrome.app/Contents/MacOS/Chrome`),
+        program(`${CHROME}/chrome-mac-arm64/Chrome.app/Contents/Helpers/crashpad`),
+        program(
+          '/home/alice/.cache/puppeteer/chrome-headless-shell/mac_arm-160.0.8195.19/shell',
+        ),
+      ],
+      options,
+    );
+    const granted = draft.policy.packages['browsers']?.fs?.executable ?? [];
+    expect(granted).toEqual([
+      '~/.cache/puppeteer/chrome-headless-shell/mac_arm-*',
+      '~/.cache/puppeteer/chrome/mac_arm-*',
+    ]);
+    // What it is for: the next version, in the same place.
+    expect(
+      pathMatches('~/.cache/puppeteer/chrome/mac_arm-161.0.1.2/x/Chrome', granted[1]!),
+    ).toBe(true);
+    // …and nothing beside it.
+    expect(pathMatches('~/.cache/puppeteer/firefox/x', granted[1]!)).toBe(false);
+    expect(pathMatches('~/.cache/other/tool', granted[1]!)).toBe(false);
+  });
+
+  it('says beside the grant that it is wider than what was seen', () => {
+    const draft = draftPolicy(
+      [program(`${CHROME}/a/Chrome`), program(`${CHROME}/a/crashpad`)],
+      options,
+    );
+    const said = draft.notes[0]?.observations.join('\n') ?? '';
+    expect(said).toContain(
+      'made 2 files executable under ~/.cache/puppeteer/chrome/mac_arm-*',
+    );
+    expect(said).toContain('saw 160.0.8195.19');
+    expect(said).toContain('wider than what was seen');
+  });
+
+  it.each([
+    [
+      '~/Library/Caches/ms-playwright/chromium-1260/chrome-mac/Chromium',
+      '~/Library/Caches/ms-playwright/chromium-*',
+      '1260',
+    ],
+    [
+      '~/Library/Caches/ms-playwright/chromium_headless_shell-1260/x/shell',
+      '~/Library/Caches/ms-playwright/chromium_headless_shell-*',
+      '1260',
+    ],
+    ['~/.nvm/versions/node/v22.4.0/bin/tool', '~/.nvm/versions/node/v*', '22.4.0'],
+    ['~/.cache/app/1.2.3/bin/tool', '~/.cache/app/*', '1.2.3'],
+    ['/opt/tool-2.0/bin/tool', '/opt/tool-*', '2.0'],
+    ['~/.local/share/tool@3.1.0/bin/tool', '~/.local/share/tool@*', '3.1.0'],
+  ])('%s → %s', (path, pattern, version) => {
+    expect(programGrants(new Set([path]))).toEqual([
+      { pattern, paths: [path], versions: [version] },
+    ]);
+  });
+
+  it.each([
+    // No version in any directory name.
+    ['~/tool/bin/run'],
+    ['~/.local/bin/chrome-mac-arm64/chrome'],
+    ['~/.cache/app/linux_x86_64/tool'],
+    ['~/.cache/app/win32/tool'],
+    ['~/.cache/ms-playwright/chromium-1/chrome'],
+    // A version in the file's own name: its directory is everybody's.
+    ['~/.local/bin/tool-1.2.3'],
+    // What would be left before the `*` does not say whose directory it is.
+    ['~/.cache/1.2.3/tool'],
+    ['/tmp/1.2.3/tool'],
+    ['~/tool-1.2.3/bin/run'],
+    ['~/1.2.3/run'],
+  ])('%s is granted as itself', (path) => {
+    expect(programGrants(new Set([path]))).toEqual([
+      { pattern: path, paths: [path], versions: [] },
+    ]);
+  });
+
+  it('writes the home directory as ~ inside a command line too', () => {
+    const draft = draftPolicy(
+      [
+        denied({
+          capability: 'process.spawn',
+          detail: 'unzip -o /home/alice/.cache/x/a.zip -d /home/alice/.cache/x/out',
+        }),
+      ],
+      options,
+    );
+    expect(draft.notes[0]?.observations).toEqual([
+      'spawned unzip -o ~/.cache/x/a.zip -d ~/.cache/x/out',
+    ]);
   });
 });

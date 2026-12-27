@@ -5,6 +5,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- **`dephawk init` no longer drafts the package manager's own work.**
+  `init npm install puppeteer` wrote a 654 KB policy: 2,513 lines for the
+  files npm unpacked, more for npm reading `.npmrc` and reaching its registry,
+  and one entry about a dependency. `guard` and `run` allow all of that without a rule (ADR 0020), so `init` now recognises the package
+  manager the same way and leaves it out, saying how many calls that was.
+  `--strict-installer` drafts it as before. A draft made earlier keeps
+  working
+  ([ADR 0027](docs/adr/0027-a-draft-is-for-the-run-that-will-enforce-it.md)).
+- **A drafted `fs.executable` grant is written above the version in its
+  path.** Eighteen exact paths under
+  `~/.cache/puppeteer/chrome/mac_arm-160.0.8195.19/` are now
+  `~/.cache/puppeteer/chrome/mac_arm-*`, with a comment saying how many files
+  it stands for, which versions were seen, and that it is wider than what was
+  seen. A path with no version in a directory name is still written exactly,
+  and so is one where the cut would leave something like `~/.cache/*`.
+
+### Fixed
+
+- **A drafted policy stopped working when a downloaded browser was updated.**
+  The exact paths it granted had the browser's version in them. The same
+  draft now installs Puppeteer with Chrome 160 and with Chrome 159, and
+  Playwright's Chromium, under `--enforce`.
+- The home directory is written as `~` inside a drafted `spawned …` comment
+  as well, not only at the start of a path.
+
 ## [0.19.0] — 2026-12-27
 
 A policy file that cannot be used now stops the run. It used to be replaced
