@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-27
+
+A policy file that cannot be used now stops the run. It used to be replaced
+by a policy that denies nothing, and the command went ahead. If a pipeline
+turns red on this version, its policy was not being applied before.
+
 ### Security
 
 - **A policy file that could not be loaded left the run unprotected.** The
