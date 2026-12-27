@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.18.3] — 2026-12-27
+
+Found by running Playwright and Puppeteer under `--enforce`. Two fixes for
+packages that were refused what they had been granted, or ended the process
+on the way out, and a security fix for Deno. All three come from the same
+place: work the runtime finishes after the call has returned.
+
 ### Security
 
 - **On Deno, a file stream built from its class was not judged.**
