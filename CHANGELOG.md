@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.19.2] — 2026-12-27
+
 What 131 popular packages do when they are installed and imported, and the
 four things running that survey found wrong with dephawk itself — one of them
 an install under `--enforce` that failed on an ordinary package. The survey and its data
