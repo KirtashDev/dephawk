@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.18.2] — 2026-12-27
+
+A security release for Bun and Deno. Under `--enforce`, a package allowed one
+host could reach another through a redirect: the runtime followed it and
+nothing judged the second request. Node was not open to it. This is the gap
+0.18.1 declared.
+
 ### Security
 
 - **On Bun and Deno, a redirect took a package past its network rule.** The
