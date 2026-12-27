@@ -9,8 +9,14 @@ import type { PolicyDraft } from '../../domain/policy-draft.js';
  * reads a wall of anonymous hostnames — so every package carries the
  * observations that produced its rules, and anything granting open-ended power
  * is called out where the reviewer will see it.
+ *
+ * `format` is the module syntax the file is written in. It has to be the one
+ * the file will be loaded as, which its name and the project decide — a
+ * `.cjs` that says `export default` is a file that does not load.
  */
-export function renderConfig(draft: PolicyDraft): string {
+export type ConfigFormat = 'esm' | 'cjs';
+
+export function renderConfig(draft: PolicyDraft, format: ConfigFormat = 'esm'): string {
   const lines: string[] = [];
 
   lines.push('// dephawk policy, drafted from an observed run.');
@@ -45,7 +51,7 @@ export function renderConfig(draft: PolicyDraft): string {
     lines.push('');
   }
 
-  lines.push('export default {');
+  lines.push(format === 'cjs' ? 'module.exports = {' : 'export default {');
   lines.push(`  mode: ${quote(draft.policy.mode)},`);
   if (draft.policy.authority === 'chain') {
     lines.push('');

@@ -3,6 +3,14 @@ import { resolve } from 'node:path';
 import { PERMISSIVE_POLICY, type Policy } from '../../domain/policy.js';
 import type { PolicyLoader } from '../../application/ports.js';
 import { applyModeOverride, normalizePolicy } from './normalize-policy.js';
+import { loadBuiltin } from '../interceptors/support.js';
+
+// Not a static import: this module is part of the register bundle, and a
+// built-in that bundle imports statically is one a dependency can get an
+// unpatched copy of (see `loadBuiltin`).
+const { existsSync } = loadBuiltin('node:fs') as {
+  existsSync: (path: string) => boolean;
+};
 
 type Env = Record<string, string | undefined>;
 
@@ -60,47 +68,115 @@ export interface FileConfigPolicyLoaderOptions {
   readonly env?: Env;
   /** Injectable importer (defaults to dynamic `import()`), for testability. */
   readonly importer?: ConfigImporter;
-  /** Sink for load warnings; defaults to stderr. */
+  /**
+   * @deprecated Not called any more: a config that does not load is an error
+   * ({@link ConfigLoadError}), not a warning. Kept so existing callers compile.
+   */
   readonly warn?: (message: string) => void;
 }
 
 /**
+ * A policy file that was named, or found, and could not be used.
+ *
+ * Thrown instead of falling back to the permissive policy: the fallback is
+ * observe mode with nothing denied, so an `enforce` policy with a stray
+ * character in it ran its command with no protection at all, behind one line
+ * on stderr and exit code 0. See docs/adr/0026.
+ */
+export class ConfigLoadError extends Error {
+  readonly configPath: string;
+
+  constructor(configPath: string, reason: string) {
+    super(`cannot use the policy at ${configPath}: ${reason}`);
+    this.name = 'ConfigLoadError';
+    this.configPath = configPath;
+  }
+}
+
+/** The top-level keys a policy file can carry. One of them has to be there. */
+const POLICY_KEYS = ['mode', 'authority', 'default', 'packages'] as const;
+
+/**
  * The async loader used by the CLI. Dynamically imports the config module,
- * takes its default export, and normalises it. Failures degrade to the
- * permissive policy with a warning — a broken config must never crash the run.
+ * takes its default export, and normalises it.
+ *
+ * With no config file the policy is the permissive one. With a file, the
+ * policy is that file's or the load fails ({@link ConfigLoadError}) — never
+ * something else in its place.
  */
 export class FileConfigPolicyLoader implements PolicyLoader {
   private readonly configPath: string | null;
   private readonly env: Env;
   private readonly importer: ConfigImporter;
-  private readonly warn: (message: string) => void;
 
   constructor(options: FileConfigPolicyLoaderOptions) {
     this.configPath = options.configPath;
     this.env = options.env ?? process.env;
     this.importer = options.importer ?? defaultImporter;
-    this.warn = options.warn ?? ((message) => process.stderr.write(`${message}\n`));
   }
 
   async load(): Promise<Policy> {
-    let policy = PERMISSIVE_POLICY;
-    if (this.configPath !== null) {
-      try {
-        const module = await this.importer(this.configPath);
-        policy = normalizePolicy(extractConfig(module));
-      } catch (error) {
-        this.warn(
-          `dephawk: failed to load config from ${this.configPath}: ${describe(error)}`,
-        );
-        policy = PERMISSIVE_POLICY;
-      }
-    }
+    const policy =
+      this.configPath === null ? PERMISSIVE_POLICY : await this.read(this.configPath);
     return applyModeOverride(policy, this.env['DEPHAWK_MODE']);
+  }
+
+  private async read(configPath: string): Promise<Policy> {
+    let module: unknown;
+    try {
+      module = await this.importer(configPath);
+    } catch (error) {
+      throw new ConfigLoadError(configPath, describe(error));
+    }
+    return normalizePolicy(usable(configPath, extractConfig(module)));
   }
 }
 
+/**
+ * The exported value, or the reason it cannot be a policy.
+ *
+ * `normalizePolicy` drops what it does not understand, and for a grant that is
+ * the safe direction: a rule that is dropped is a rule that is not granted.
+ * Three things are different, because dropping them leaves the run in observe
+ * mode with nothing said about it:
+ *
+ *  - a value that is not an object at all;
+ *  - an object with none of the keys a policy has — `module.export = {…}`, or
+ *    a named export where the default one was meant;
+ *  - a `mode` that is neither of the two modes — `'enforced'`.
+ */
+function usable(configPath: string, config: unknown): Record<string, unknown> {
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) {
+    throw new ConfigLoadError(
+      configPath,
+      `it exports ${config === null ? 'null' : Array.isArray(config) ? 'an array' : `a ${typeof config}`}, not a policy object`,
+    );
+  }
+  const record = config as Record<string, unknown>;
+  if (!POLICY_KEYS.some((key) => key in record)) {
+    throw new ConfigLoadError(
+      configPath,
+      `it exports none of ${POLICY_KEYS.join(', ')} — the policy has to be the default export (or module.exports)`,
+    );
+  }
+  const mode = record['mode'];
+  if (mode !== undefined && mode !== 'observe' && mode !== 'enforce') {
+    throw new ConfigLoadError(
+      configPath,
+      `mode is ${typeof mode === 'string' ? JSON.stringify(mode) : `a ${typeof mode}`} — it has to be 'observe' or 'enforce'`,
+    );
+  }
+  return record;
+}
+
 function defaultImporter(specifier: string): Promise<unknown> {
-  return import(pathToFileURL(resolve(specifier)).href);
+  const path = resolve(specifier);
+  if (!existsSync(path)) {
+    // Said here: the runtime's own words for it name dephawk's file as well,
+    // which reads as if dephawk were the thing that is missing.
+    return Promise.reject(new Error('there is no such file'));
+  }
+  return import(pathToFileURL(path).href);
 }
 
 /** Accept both `export default {...}` and `module.exports = {...}` shapes. */

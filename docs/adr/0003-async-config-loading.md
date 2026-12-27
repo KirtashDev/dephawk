@@ -41,3 +41,6 @@ strings); no functions cross the boundary.
 - The two loaders (`FileConfigPolicyLoader` for the CLI, `EnvPolicyLoader` /
   `resolveEnvPolicy` for register) share the same defensive `normalizePolicy`, so
   malformed config degrades to the permissive policy instead of crashing a run.
+  _Changed by [ADR 0026](0026-a-policy-that-does-not-load-stops-the-run.md):
+  a file that cannot be loaded now stops the run; only malformed grants inside
+  one are dropped._

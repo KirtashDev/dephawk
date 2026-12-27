@@ -81,6 +81,7 @@ export { InMemorySink } from './adapters/sink/in-memory-sink.js';
 export { SystemClock } from './adapters/clock/system-clock.js';
 export {
   EnvPolicyLoader,
+  ConfigLoadError,
   FileConfigPolicyLoader,
   resolveEnvPolicy,
 } from './adapters/config/policy-loader.js';

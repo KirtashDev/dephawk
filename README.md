@@ -614,6 +614,8 @@ npx dephawk init npm test
 
 That writes `dephawk.config.js` granting exactly what happened — then
 `--enforce` passes, and anything _new_ a dependency starts doing gets caught.
+(`--out <path>` writes it somewhere else; the file is CommonJS or an ES module,
+whichever its name and your `package.json` make it.)
 
 **Read it before you trust it.** The draft grants what the run **did**, not what
 is safe: dephawk cannot tell a legitimate API call from exfiltration, so if
@@ -659,6 +661,14 @@ export default {
   },
 };
 ```
+
+A policy file that cannot be used **stops the run**: nothing is executed and
+the exit code is 1. That covers a file that is not there, does not parse or
+throws, one that exports something other than a policy (`module.export = …`,
+a named export where the default was meant), and a `mode` that is not one of
+the two. A grant dephawk does not understand is dropped instead, which only
+makes the run stricter. `dephawk init --force <command>` drafts the file
+again without reading the old one.
 
 - `net.connect` — allowlist of hosts. `*.sentry.io` matches the apex and any
   subdomain; an exact host matches only itself. The same list gates DNS
