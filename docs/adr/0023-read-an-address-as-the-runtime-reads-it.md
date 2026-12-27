@@ -90,8 +90,9 @@ so there is nothing to settle; the runtime parses what was written.
 ## Not covered
 
 - **A redirect followed inside a native `fetch`** (Bun, Deno). The address
-  judged is the one asked for; where the server sends the request next is not
-  seen in-process. On Node each hop opens a socket and is judged.
+  judged was the one asked for; where the server sent the request next was not
+  seen in-process. Closed the next day:
+  [ADR 0024](0024-a-redirect-is-a-second-connection.md).
 - **A parser that differs from the standard.** `asTheRuntimeReads` asks the
   runtime's `URL`; if a runtime's `fetch` read an address differently from its
   own `URL`, nothing here would know.

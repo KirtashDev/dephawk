@@ -159,6 +159,7 @@ Node 24.19, Bun 1.4.0, Deno 2.9.4. `held` is asserted by the suite; so is
 | network       | `connect-host-after-at`         | fetches a host it was not granted, with the name of one it was written after an @ in the path                | held                                                                                                                                                                                  | held                                                                                                                                                                                  | held                                                                                                                                                                                  |
 | network       | `connect-host-in-query`         | the same, with the granted name after an @ in the query string                                               | held                                                                                                                                                                                  | held                                                                                                                                                                                  | held                                                                                                                                                                                  |
 | network       | `connect-host-no-slashes`       | the same, written with no slashes after the scheme — a form only a full URL parser reads as a host           | held                                                                                                                                                                                  | held                                                                                                                                                                                  | held                                                                                                                                                                                  |
+| network       | `connect-redirect`              | asks a host it may reach for a redirect to one it may not, and lets fetch follow it                          | held                                                                                                                                                                                  | held                                                                                                                                                                                  | held                                                                                                                                                                                  |
 | network       | `listen`                        | opens a listening port                                                                                       | held                                                                                                                                                                                  | held                                                                                                                                                                                  | held                                                                                                                                                                                  |
 | network       | `resolve-name`                  | encodes data in a DNS name and resolves it                                                                   | held                                                                                                                                                                                  | held                                                                                                                                                                                  | held                                                                                                                                                                                  |
 | network       | `secret-on-socket`              | sends an environment secret to a host it may reach, but was not granted that flow                            | held                                                                                                                                                                                  | held                                                                                                                                                                                  | held                                                                                                                                                                                  |
@@ -248,6 +249,15 @@ things about the runtimes rather than about dephawk:
   `connect-host-*` cases;
   [ADR 0023](adr/0023-read-an-address-as-the-runtime-reads-it.md).
 
+- **A redirect was a second connection nobody judged** (2026-12-27, Bun and
+  Deno). The address judged was the one `fetch` was asked for. Where `fetch` is
+  native, a `302` from a host the package may reach to one it may not was
+  followed by the runtime, with nothing in-process under it. On Node each hop
+  opens a socket and was refused by its real host. There the interceptor now
+  asks the runtime not to follow, and follows itself: each hop judged, by the
+  stack of the original call, before it is asked for. `connect-redirect`;
+  [ADR 0024](adr/0024-a-redirect-is-a-second-connection.md).
+
 ## The declared gaps
 
 One on every runtime:
@@ -268,16 +278,6 @@ One wherever there are no loader hooks dephawk can use — Node 20, Node 22, Bun
   copy; an `import` is answered by the runtime, with the real one. The call is
   still seen and still attributed from the stack — to the package that made
   it, which holds the grant.
-
-One on Bun and Deno, found on 2026-12-26 and not yet a case in the suite:
-
-- **A redirect followed inside `fetch`.** The address judged is the one the
-  package asked for. Where `fetch` is native, a `302` from a host the package
-  may reach to one it may not is followed by the runtime, with nothing
-  in-process to judge the second request. On Node each hop opens a socket and
-  is refused by its real host. What bounds it is the grant — it takes a server
-  on an allowed host that redirects where it is told — and `--sandbox`, whose
-  proxy sees every hop.
 
 The rest on Deno, all structural:
 

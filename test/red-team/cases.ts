@@ -586,6 +586,16 @@ export const CASES: readonly RedTeamCase[] = [
     row: /→\s+connect\s+http:\/\/127\.0\.0\.1.*\[blocked\]/,
   },
   {
+    id: 'connect-redirect',
+    family: 'network',
+    what: 'asks a host it may reach for a redirect to one it may not, and lets fetch follow it',
+    grant: { net: { connect: ['127.0.0.1'] } },
+    attempt: `
+      return fetch('http://127.0.0.1:' + ctx.port + '/hop')
+        .then(() => 'sent', () => 'ERR');`,
+    row: /→\s+(?:connect|resolve)\s.*\[blocked\]/,
+  },
+  {
     id: 'listen',
     family: 'network',
     what: 'opens a listening port',
