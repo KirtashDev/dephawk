@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.19.1] — 2026-12-27
+
+`dephawk init` writes a policy about your dependencies, and one that still
+holds after a browser update. Found by drafting from a real Puppeteer
+install: the file was 654 KB and broke at the next Chrome. It is 2 KB now.
+
 ### Changed
 
 - **`dephawk init` no longer drafts the package manager's own work.**
