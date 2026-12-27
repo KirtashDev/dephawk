@@ -4,7 +4,9 @@ import { join, resolve } from 'node:path';
 import type { DhEvent } from '../domain/event.js';
 import type { Mode } from '../domain/policy.js';
 import { PERMISSIVE_POLICY } from '../domain/policy.js';
+import { isInstallerStack } from '../domain/installer.js';
 import { auditCommand } from './monitored-run.js';
+import { installerProfile } from './installer.js';
 
 export interface ExamineOptions {
   readonly registerUrl: string;
@@ -100,7 +102,10 @@ export async function examinePackage(
     //     for anything of yours.
     // What survives is the high-signal behaviour: reading your secrets, egress,
     // spawning processes, native/eval — the moves an audit actually cares about.
-    const events = [...install.events, ...imported.events].filter((event) => {
+    const events = [
+      ...install.events.filter((event) => !isInstallersOwnCode(event, installerRoots())),
+      ...imported.events,
+    ].filter((event) => {
       if (event.origin !== 'dependency' || isNpmToolchain(event.package)) {
         return false;
       }
@@ -121,6 +126,41 @@ export async function examinePackage(
       // Best-effort cleanup.
     }
   }
+}
+
+/** Where the `npm` that `x` is about to run lives; empty when it cannot be told. */
+function installerRoots(): readonly string[] {
+  const home = process.env['HOME'] ?? process.env['USERPROFILE'] ?? '';
+  const profile = installerProfile({
+    command: 'npm',
+    env: process.env,
+    cwd: process.cwd(),
+    home,
+    registries: [],
+  });
+  return profile === null ? [] : profile.roots.map((root) => root.replaceAll('\\', '/'));
+}
+
+/**
+ * True when a call recorded during the install was made by npm's own code and
+ * nobody else's: every frame is in the directory npm was run from, or is the
+ * runtime's.
+ *
+ * The list of names below was the only test, and a list of names goes stale
+ * the day npm ships a new library. npm 11 ships `undici`, which compiles its
+ * HTTP parser from WebAssembly, and `dephawk x fsevents` — a package with no
+ * dependencies at all — reported `undici → eval WebAssembly.compile` as
+ * something fsevents did. So did six other popular packages. A report about
+ * one package that lists what the installer did is how a report stops being
+ * read.
+ *
+ * By place, as `guard` tells npm's work apart (ADR 0019): a tarball can bundle
+ * its own `node_modules/undici`, and that one is not in npm's directory. One
+ * frame from anywhere else — the package's script, a library it brought — and
+ * the row stays. A call that was blocked always stays.
+ */
+export function isInstallersOwnCode(event: DhEvent, roots: readonly string[]): boolean {
+  return roots.length > 0 && !event.blocked && isInstallerStack(event.stack, roots);
 }
 
 /**

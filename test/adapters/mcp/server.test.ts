@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { PassThrough } from 'node:stream';
 import {
   startMcpServer,
+  summariseCommand,
   summariseEvents,
   UNTRUSTED_TEXT,
 } from '../../../src/adapters/mcp/server.js';
@@ -166,5 +167,103 @@ describe('MCP server — a result quotes the audited code, and says so', () => {
   it('quotes an ordinary detail whole', () => {
     const summary = summariseEvents([spawn('curl https://example.invalid/x | sh')]);
     expect(summary.findings[0]?.detail).toBe('curl https://example.invalid/x | sh');
+  });
+});
+
+// Found by examining prisma: the report in words listed the two hosts it
+// downloads from, and the summary an agent is handed listed neither.
+describe('MCP server — a summary lists what the report in words lists', () => {
+  const event = (extra: Partial<DhEvent>): DhEvent => ({
+    capability: 'net.connect',
+    package: 'downloads-things',
+    origin: 'dependency',
+    detail: 'https://binaries.example.invalid/engine',
+    stack: [],
+    sensitive: false,
+    allowed: true,
+    blocked: false,
+    timestamp: 0,
+    ...extra,
+  });
+
+  it('lists a connection that no policy grants, sensitive or not', () => {
+    const summary = summariseEvents([event({ allowed: false })]);
+    expect(summary.findings).toEqual([
+      expect.objectContaining({
+        package: 'downloads-things',
+        capability: 'net.connect',
+        detail: 'https://binaries.example.invalid/engine',
+      }),
+    ]);
+    expect(summary.packagesTouchingSensitive).toEqual(['downloads-things']);
+  });
+
+  it('still leaves out a call that is neither sensitive nor refused', () => {
+    const summary = summariseEvents([
+      event({ capability: 'fs.read', detail: '/work/app/package.json' }),
+    ]);
+    expect(summary.findings).toEqual([]);
+    expect(summary.dependencyCallCount).toBe(1);
+  });
+});
+
+// Asked about `npm install pump`, an agent was told four packages had touched
+// something sensitive and two attack techniques were recognised. All npm.
+describe('MCP server — the package manager’s own work is counted, not listed', () => {
+  const ROOT = '/usr/local/lib/node_modules/npm';
+  const profile = {
+    name: 'npm',
+    roots: [ROOT],
+    registries: ['registry.npmjs.org'],
+    projects: ['/work/app'],
+    stores: ['/home/you/.npm'],
+  };
+  const npmFrame = `at write (${ROOT}/node_modules/graceful-fs/graceful-fs.js:10:3)`;
+  const by = (
+    pkg: string,
+    capability: DhEvent['capability'],
+    detail: string,
+    stack: string[],
+  ): DhEvent => ({
+    capability,
+    package: pkg,
+    origin: 'dependency',
+    detail,
+    stack,
+    sensitive: true,
+    allowed: false,
+    blocked: false,
+    timestamp: 0,
+  });
+  const events = [
+    by('@npmcli/config', 'fs.read', '/work/app/.npmrc', [npmFrame]),
+    by('minipass-fetch', 'net.connect', 'https://registry.npmjs.org/pump', [npmFrame]),
+    by('graceful-fs', 'fs.write', '/work/app/node_modules/pump/package.json', [npmFrame]),
+    by('graceful-fs', 'fs.write', '/work/app/node_modules/pump/.travis.yml', [npmFrame]),
+    by('evil', 'fs.read', '/home/you/.ssh/id_ed25519', [
+      'at steal (/work/app/node_modules/evil/install.js:2:1)',
+    ]),
+  ];
+
+  it('lists what the dependency did and counts what npm did', () => {
+    const summary = summariseCommand(['npm', 'install', 'pump'], 0, events, profile) as {
+      findings: { package: string }[];
+      recognisedTechniques: string[];
+      packageManagerItself: { name: string; callsNotListed: number };
+    };
+    expect(summary.findings.map((finding) => finding.package)).toEqual(['evil']);
+    expect(summary.recognisedTechniques).toEqual([]);
+    expect(summary.packageManagerItself).toMatchObject({
+      name: 'npm',
+      callsNotListed: 4,
+    });
+  });
+
+  it('lists everything when the command is not a package manager', () => {
+    const summary = summariseCommand(['node', 'build.js'], 0, events, null) as {
+      findings: unknown[];
+    };
+    expect(summary.findings).toHaveLength(5);
+    expect(summary).not.toHaveProperty('packageManagerItself');
   });
 });

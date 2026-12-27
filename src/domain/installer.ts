@@ -151,8 +151,7 @@ function isUnpacked(path: string, profile: InstallerProfile): boolean {
  * Never: a process started (that is how a lifecycle script begins) — except,
  * under `run`, the project's own script word for word — anything
  * outside the project and the cache, any host that is not a registry, and any
- * named technique — but one. Unpacking a package writes its `package.json`,
- * which is the `manifest-tamper` pattern exactly, and every install does it.
+ * named technique — but two, both of them what unpacking a tarball is.
  */
 export function isInstallWork(call: InstallerCall, profile: InstallerProfile): boolean {
   return isWork(call, profile);
@@ -171,6 +170,30 @@ function isOwnScript(detail: string, scripts: readonly string[]): boolean {
   });
 }
 
+/**
+ * The techniques that unpacking a package matches, file for file.
+ *
+ * `manifest-tamper`: every package has a `package.json`. And
+ * `ci-workflow-persistence`: old packages ship their `.travis.yml`, newer ones
+ * their `.github/workflows/` — 23 such files in a real tree of 213 packages, 8
+ * in this repository's own. Until this was here, `guard --enforce npm install
+ * pump` did not install pump: npm unpacking `node_modules/pump/.travis.yml`
+ * was refused as the Shai-Hulud plant, and in observe mode the report named
+ * the worm once per file.
+ *
+ * Only for a file under a project's `node_modules` or the installer's own
+ * store ({@link isUnpacked}), only for the installer's own code, and — where
+ * it grants anything — only in the installer's own process. A lifecycle
+ * script that writes a workflow file is named for it wherever it writes it,
+ * its own directory included. And the path is the one the file interceptor
+ * resolved: a link under `node_modules` that leads to the root of the project
+ * is reported as the root.
+ */
+const UNPACKED_ANYWAY: ReadonlySet<string> = new Set([
+  'manifest-tamper',
+  'ci-workflow-persistence',
+]);
+
 function isWork(call: InstallerCall, profile: InstallerProfile): boolean {
   const detail = windowsToPosix(call.detail);
   const technique = detectTechnique(call.capability, call.detail, call.origin);
@@ -188,7 +211,7 @@ function isWork(call: InstallerCall, profile: InstallerProfile): boolean {
       );
     case 'fs.write':
       return (
-        (technique === null || technique === 'manifest-tamper') &&
+        (technique === null || UNPACKED_ANYWAY.has(technique)) &&
         isUnpacked(detail, profile)
       );
     case 'fs.executable':

@@ -87,12 +87,16 @@ export function shellCommandOf(agent: AgentKind, payload: HookPayload): string |
   return typeof command === 'string' ? command : null;
 }
 
+// Written with `npx -y`, so the command the agent is handed runs whether or
+// not dephawk is on the PATH. An agent told to run `dephawk guard …` on a
+// machine where it was only ever run through npx gets "command not found", and
+// the next thing it tries is the install without it.
 const BLOCK_REASON =
   'This installs npm packages without monitoring — the moment an unvetted ' +
   'dependency runs its install scripts. Run it through dephawk so its runtime ' +
-  'behaviour is watched: prefix the command with `dephawk guard ` (e.g. ' +
-  '`dephawk guard npm ci`), or vet a single package first with ' +
-  '`dephawk x <package>`.';
+  'behaviour is watched: prefix the command with `npx -y dephawk guard ` (e.g. ' +
+  '`npx -y dephawk guard npm ci`), or vet a single package first with ' +
+  '`npx -y dephawk x <package>`.';
 
 /** Decide whether to block a pre-shell-command hook payload and why. */
 export function decideHook(
@@ -176,6 +180,39 @@ export const AGENTS: Record<AgentKind, AgentHookTarget> = {
 
 /** A config object of unknown shape; only the keys we own are touched. */
 export type HookConfig = Record<string, unknown>;
+
+export interface HookCommandInputs {
+  /** The runtime running this dephawk (`process.execPath`). */
+  readonly execPath: string;
+  /** This dephawk's own `cli.js`. */
+  readonly cliPath: string;
+  /** This dephawk's version. */
+  readonly version: string;
+  readonly agent: AgentKind;
+}
+
+/**
+ * The command line written into an agent's hook file.
+ *
+ * Normally this exact build, by path: the runtime and the `cli.js` that are
+ * running now. Not when that `cli.js` lives in npx's cache, which is where it
+ * is for anyone who typed `npx dephawk hooks install` — the cache is cleared
+ * by `npm cache clean`, by a new npm, by time, and a hook pointing into it
+ * then fails on every command. A failing hook does not block: the guardrail
+ * would be off with nothing saying so. From there the hook goes through npx
+ * again, pinned to this version, so it is fetched back when it is gone.
+ */
+export function hookCommandFor(inputs: HookCommandInputs): string {
+  const fromNpxCache = /[\\/]_npx[\\/]/.test(inputs.cliPath);
+  // Quoted: agents run this through a shell, and either path may hold a space
+  // (`/Users/x/My Projects/…`, `C:\\Program Files\\nodejs\\node.exe`).
+  const base = fromNpxCache
+    ? `npx -y dephawk@${inputs.version} hook`
+    : `"${inputs.execPath}" "${inputs.cliPath}" hook`;
+  // Claude Code's entry stays flag-less, as 0.12 wrote it, so a re-install
+  // recognises and refreshes it rather than adding a second one.
+  return inputs.agent === 'claude' ? base : `${base} --agent ${inputs.agent}`;
+}
 
 /**
  * True when a hook command is dephawk's own: it runs `… <cli>.js hook` or a

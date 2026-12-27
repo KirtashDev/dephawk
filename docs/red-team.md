@@ -204,6 +204,19 @@ things about the runtimes rather than about dephawk:
   all. `read-stream-class`, `read-stream-path-swapped`;
   [ADR 0025](adr/0025-what-the-runtime-finishes-later.md).
 
+- **A CI file that a package ships was taken for the worm's** (2026-12-27).
+  Found by installing real packages, not by an attack: old ones ship their
+  `.travis.yml`, newer ones their `.github/workflows`, and
+  `guard --enforce npm install pump` did not install pump — unpacking the file
+  was refused to npm as `ci-workflow-persistence`. The package manager may now
+  unpack one, as it may a `package.json`. No case was added: for a dependency
+  the rule is what it was, and the pass is the installer's alone. What was
+  added is the thing that pass invites — a link under `node_modules` that
+  leads to the root of the project — and it is refused to the installer too
+  (`test/e2e/guard-installer.e2e.test.ts`): a write under `node_modules` is
+  now judged by where it really lands.
+  [ADR 0028](adr/0028-what-a-package-ships-is-not-a-plant.md).
+
 ## The declared gaps
 
 One on every runtime:

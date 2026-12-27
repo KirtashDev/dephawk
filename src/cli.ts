@@ -89,6 +89,7 @@ import { HtmlReporter } from './adapters/reporting/html-reporter.js';
 import { SarifReporter } from './adapters/reporting/sarif-reporter.js';
 import { parseSink } from './adapters/reporting/jsonl-sink-reporter.js';
 import { startMcpServer } from './adapters/mcp/server.js';
+import { severityOf } from './adapters/reporting/report-model.js';
 import { examinePackage } from './composition/examine-package.js';
 import { runtimeLoaderEnv, withDenoPreload } from './composition/runtime-env.js';
 import { detectDnsTunnels, detectExfilChains, detectTechnique } from './domain/threat.js';
@@ -96,6 +97,7 @@ import {
   AGENTS,
   decideHook,
   detectAgent,
+  hookCommandFor,
   parseAgents,
   renderHookOutput,
   withAgentHook,
@@ -1328,14 +1330,14 @@ async function reportAggregate(
   }
 }
 
-/** The command an agent should run for the hook: this exact dephawk build. */
+/** The command an agent should run for the hook: see {@link hookCommandFor}. */
 function hookCommand(agent: AgentKind): string {
-  // Quoted: agents run this through a shell, and either path may hold a space
-  // (`/Users/x/My Projects/…`, `C:\\Program Files\\nodejs\\node.exe`).
-  const base = `"${process.execPath}" "${fileURLToPath(import.meta.url)}" hook`;
-  // Claude Code's entry stays flag-less, as 0.12 wrote it, so a re-install
-  // recognises and refreshes it rather than adding a second one.
-  return agent === 'claude' ? base : `${base} --agent ${agent}`;
+  return hookCommandFor({
+    execPath: process.execPath,
+    cliPath: fileURLToPath(import.meta.url),
+    version: toolVersion(),
+    agent,
+  });
 }
 
 /** The value after `--agent`, or undefined. */
@@ -1508,7 +1510,10 @@ async function examineSubcommand(args: readonly string[]): Promise<number> {
       .filter(
         (event) =>
           event.origin === 'dependency' &&
-          (event.sensitive ||
+          // What the report in words lists: a connection or a spawn that no
+          // policy grants is a row there, and was missing here — `--json`
+          // said nothing of the hosts a package reached.
+          (severityOf(event) !== 'normal' ||
             detectTechnique(event.capability, event.detail, event.origin) !== null),
       )
       .map((event) => ({

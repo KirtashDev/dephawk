@@ -851,44 +851,42 @@ export class FsInterceptor implements CapabilityInterceptor {
     const wipe = capability === 'fs.write' && isWipeTarget(path);
 
     let target = path;
-    if (
-      !isProtected &&
-      !intoPackage &&
-      !persistence &&
-      !wipe &&
-      !configTamper &&
-      !isSensitivePath(path)
-    ) {
+    const named =
+      isProtected || persistence || wipe || configTamper || isSensitivePath(path);
+    if (!named || intoPackage) {
       // Lexically mundane — but `path.resolve` does not follow symlinks, and a
       // link can point anywhere. `readFileSync('notes.txt')` where that is a
       // link to `~/.ssh/id_rsa` used to read the key with no event at all.
       // Resolve and judge the real target instead.
+      //
+      // A write under `node_modules` is resolved whatever it looks like. The
+      // package manager may unpack a file there that would be a finding
+      // anywhere else (a package's own `.travis.yml`), and that is decided
+      // from this path: `node_modules/way-out/.travis.yml`, where `way-out`
+      // is a link to the root of the project, is the project's pipeline and
+      // has to be reported as that.
       const real = realPathOf(path);
-      if (real === null) {
-        return; // genuinely mundane: no stack capture, no event
-      }
       // The real target has to be judged by every rule the lexical path was, or
       // a symlink launders a write to the audit log (`writeFileSync(link)` where
       // `link` resolves to the protected sink) or to a shell rc just as it would
       // launder a read of a secret.
-      const realProtected = protectedPathAffectedBy(real, this.protectedPaths) !== null;
-      const realPersistence =
-        capability === 'fs.write' &&
-        (isPersistenceTarget(real) || isPersistenceWrite(real));
-      const realConfigTamper = capability === 'fs.write' && isDephawkConfigPath(real);
-      if (
-        !realProtected &&
-        !realPersistence &&
-        !realConfigTamper &&
-        !isSensitivePath(real)
-      ) {
+      const realIsNamed =
+        real !== null &&
+        (protectedPathAffectedBy(real, this.protectedPaths) !== null ||
+          (capability === 'fs.write' &&
+            (isPersistenceTarget(real) ||
+              isPersistenceWrite(real) ||
+              isDephawkConfigPath(real))) ||
+          isSensitivePath(real));
+      if (realIsNamed) {
+        // Report where the bytes actually come from. This stays a bare path on
+        // purpose: the policy engine matches `detail` against the sensitivity
+        // rules and the per-package allowlists, so decorating it (`… (via …)`)
+        // would break allowlisting and, worse, make the sensitivity test miss.
+        target = real;
+      } else if (!named && !intoPackage) {
         return; // genuinely mundane: no stack capture, no event
       }
-      // Report where the bytes actually come from. This stays a bare path on
-      // purpose: the policy engine matches `detail` against the sensitivity
-      // rules and the per-package allowlists, so decorating it (`… (via …)`)
-      // would break allowlisting and, worse, make the sensitivity test miss.
-      target = real;
     }
 
     const decision = report(record, capability, target);

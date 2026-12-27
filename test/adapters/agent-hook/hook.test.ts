@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   decideHook,
   detectAgent,
+  hookCommandFor,
   isDephawkHookCommand,
   isUnmonitoredInstall,
   parseAgents,
@@ -59,6 +60,12 @@ describe('decideHook', () => {
     });
     expect(decision.block).toBe(true);
     expect(decision.reason).toMatch(/dephawk guard/);
+    // Every command it hands the agent runs without dephawk on the PATH.
+    const commands = (decision.reason ?? '').match(/`[^`]*dephawk[^`]*`/g);
+    expect(commands?.length).toBeGreaterThan(0);
+    for (const command of commands ?? []) {
+      expect(command).toMatch(/^`npx -y dephawk /);
+    }
   });
 
   it('allows a non-Bash tool', () => {
@@ -300,5 +307,49 @@ describe('parseAgents', () => {
   it('rejects an unknown name', () => {
     expect(parseAgents('copilot')).toBeNull();
     expect(parseAgents('')).toBeNull();
+  });
+});
+
+describe('hookCommandFor', () => {
+  const build = {
+    execPath: '/usr/local/bin/node',
+    cliPath: '/work/app/node_modules/dephawk/dist/cli.js',
+    version: '1.2.3',
+  };
+
+  it('points at this build, quoted, when it is installed somewhere that stays', () => {
+    expect(hookCommandFor({ ...build, agent: 'claude' })).toBe(
+      '"/usr/local/bin/node" "/work/app/node_modules/dephawk/dist/cli.js" hook',
+    );
+    expect(hookCommandFor({ ...build, agent: 'cursor' })).toBe(
+      '"/usr/local/bin/node" "/work/app/node_modules/dephawk/dist/cli.js" hook --agent cursor',
+    );
+  });
+
+  // `npx dephawk hooks install`: the build that is running is in a cache that
+  // gets cleared, and a hook that fails does not block.
+  it.each([
+    '/Users/x/.npm/_npx/c6512fa0a8cb8290/node_modules/dephawk/dist/cli.js',
+    'C:\\Users\\x\\AppData\\Local\\npm-cache\\_npx\\c65\\node_modules\\dephawk\\dist\\cli.js',
+  ])('goes through npx again, pinned, when run from npx’s cache: %s', (cliPath) => {
+    expect(hookCommandFor({ ...build, cliPath, agent: 'claude' })).toBe(
+      'npx -y dephawk@1.2.3 hook',
+    );
+    expect(hookCommandFor({ ...build, cliPath, agent: 'gemini' })).toBe(
+      'npx -y dephawk@1.2.3 hook --agent gemini',
+    );
+  });
+
+  it('writes a command a re-install recognises as its own', () => {
+    for (const cliPath of [
+      build.cliPath,
+      '/x/.npm/_npx/abc/node_modules/dephawk/dist/cli.js',
+    ]) {
+      for (const agent of ['claude', 'cursor', 'gemini', 'codex'] as const) {
+        expect(isDephawkHookCommand(hookCommandFor({ ...build, cliPath, agent }))).toBe(
+          true,
+        );
+      }
+    }
   });
 });
