@@ -43,7 +43,12 @@ mode — nothing is blocked, the point is what they do when let.
   settings file for a package to find. An attempt to read one is still a row:
   the call is recorded before it is made.
 - npm resolved the newest release at least seven days old
-  (`min-release-age=7`), so nothing published that week ran.
+  (`min-release-age=7`), so nothing published that week ran. Where a package
+  had a release that week, what ran is the one before it — which matters for
+  one row below.
+- The build is the one released as 0.19.2, with the four fixes described
+  below. The data file says 0.19.1 because the version had not been bumped
+  when it ran; the published 0.19.1 gives the wrong rows those fixes removed.
 - macOS on arm64, Node 24.19, npm 11.17. This npm still runs install scripts;
   npm 12 does not by default.
 
@@ -92,8 +97,12 @@ Importing `nx` runs `git` three times before you have asked it for anything.
 
 Both during the install, both to fetch a binary:
 
-- **`prisma`** downloads its schema engine from `binaries.prisma.sh`, writes it
-  to `~/.cache/prisma/…` and makes it executable. dephawk names that
+- **`prisma`** 7.10.1 downloads its schema engine from `binaries.prisma.sh`,
+  writes it to `~/.cache/prisma/…` and makes it executable. (Prisma 8.0.1 was
+  five days old that day and did not run. It has no install script and
+  downloads nothing, so `npx dephawk x prisma` shows a different report from
+  this one; `npx dephawk x prisma@7.10.1` shows this one, on a machine with no
+  `~/.cache/prisma` yet.) dephawk names that
   `executable-drop`: a file made executable outside the project and outside
   `node_modules` is the step a dropper takes between download and run. Here a
   legitimate tool takes it, and it was the only named technique in 131
