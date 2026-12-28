@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **The package says which MCP Registry entry is its own.** `package.json`
+  carries `mcpName`, and `server.json` describes the server (`npx -y dephawk mcp`
+  over stdio) for the [MCP Registry](https://registry.modelcontextprotocol.io).
+  The registry accepts an entry only when the published package names it, so
+  this has to ship in a release before the entry can exist. `npm version` now
+  rewrites `server.json` too, and a test fails when the two versions differ.
+
 ## [0.20.0] — 2026-12-28
 
 Two packages reported yesterday send the username and the hostname out inside
