@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-28
+
+Two packages reported yesterday send the username and the hostname out inside
+a DNS name. dephawk refused that already; now the report says what the name
+was carrying. Two hosts and one Windows autostart entry from the same week's
+write-ups get their names too.
+
 ### Added
 
 - **A lookup that carries who and where is said to.** Two packages reported on
@@ -2795,6 +2802,7 @@ a `Monitor` through the programmatic API:
 - `dephawk run <cmd>` CLI and `--import dephawk/register` entrypoint.
 - Hexagonal architecture, zero runtime dependencies, ≥90% core coverage.
 
+[0.20.0]: https://github.com/KirtashDev/dephawk/releases/tag/v0.20.0
 [0.6.17]: https://github.com/KirtashDev/dephawk/releases/tag/v0.6.17
 [0.6.16]: https://github.com/KirtashDev/dephawk/releases/tag/v0.6.16
 [0.6.15]: https://github.com/KirtashDev/dephawk/releases/tag/v0.6.15
