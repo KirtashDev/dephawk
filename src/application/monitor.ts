@@ -2,6 +2,7 @@ import type { CapabilityRequest } from '../domain/capability-request.js';
 import type { PolicyEngine } from '../domain/policy-engine.js';
 import type { Mode } from '../domain/policy.js';
 import { createEvent } from '../domain/event.js';
+import { namesThisHost, type HostIdentity } from '../domain/host-identity.js';
 import type {
   Attributor,
   CapabilityInterceptor,
@@ -23,6 +24,11 @@ export interface MonitorDeps {
   readonly mode: Mode;
   readonly interceptors: readonly CapabilityInterceptor[];
   readonly reporters: readonly Reporter[];
+  /**
+   * Who and where this process is, so that a lookup carrying it can be told
+   * from any other. Absent or null: no lookup is ever marked.
+   */
+  readonly hostIdentity?: HostIdentity | null;
 }
 
 /**
@@ -129,6 +135,7 @@ export class Monitor {
         via: others,
         borrowedBy: verdict.borrowedBy,
         handle: attribution.origin === 'unknown' ? attribution.handle : undefined,
+        namesHost: this.namesHost(request),
         timestamp: this.deps.clock.now(),
       }),
     );
@@ -137,6 +144,15 @@ export class Monitor {
       return { allow: false, reason: verdict.reason ?? 'blocked by dephawk policy' };
     }
     return { allow: true };
+  }
+
+  private namesHost(request: CapabilityRequest): boolean {
+    const identity = this.deps.hostIdentity ?? null;
+    return (
+      identity !== null &&
+      (request.capability === 'net.resolve' || request.capability === 'net.connect') &&
+      namesThisHost(request.detail, identity)
+    );
   }
 
   /** Tear down all interceptors. Idempotent. */

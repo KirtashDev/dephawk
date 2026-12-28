@@ -14,6 +14,7 @@ import { HandleAttributor } from '../adapters/attribution/handle-attributor.js';
 import { CompiledAttributor } from '../adapters/attribution/compiled-attributor.js';
 import { InMemorySink } from '../adapters/sink/in-memory-sink.js';
 import { SystemClock } from '../adapters/clock/system-clock.js';
+import { readHostIdentity } from '../adapters/identity/host-identity.js';
 import { createInterceptors } from '../adapters/interceptors/index.js';
 import { ConsoleReporter } from '../adapters/reporting/console-reporter.js';
 import { HtmlReporter } from '../adapters/reporting/html-reporter.js';
@@ -79,6 +80,7 @@ export function buildMonitor(options: BuildMonitorOptions): Monitor {
         ),
       ),
     mode: policy.mode,
+    hostIdentity: readHostIdentity(),
     interceptors:
       options.interceptors ??
       createInterceptors({

@@ -44,6 +44,13 @@ export interface DhEvent {
    * that was called. A lead, like {@link initiator}.
    */
   readonly handle?: string;
+  /**
+   * True when the name looked up or connected to carries this machine's
+   * hostname and user name — see
+   * {@link import('./host-identity.js').namesThisHost}. Decided where the call
+   * is made, because the report may be rendered somewhere else.
+   */
+  readonly namesHost?: boolean;
   /** Epoch milliseconds from the injected clock. */
   readonly timestamp: number;
 }
@@ -62,6 +69,7 @@ export interface CreateEventInput {
   readonly via?: readonly string[] | undefined;
   readonly borrowedBy?: readonly string[] | undefined;
   readonly handle?: string | undefined;
+  readonly namesHost?: boolean | undefined;
   readonly timestamp: number;
 }
 
@@ -97,6 +105,7 @@ export function createEvent(input: CreateEventInput): DhEvent {
       ? {}
       : { borrowedBy: Object.freeze([...input.borrowedBy]) }),
     ...(input.handle === undefined ? {} : { handle: input.handle }),
+    ...(input.namesHost === true ? { namesHost: true } : {}),
   };
   return Object.freeze(event);
 }

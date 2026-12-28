@@ -13,6 +13,112 @@ guessed at.
 Earlier rounds are [`threat-recon-2026-08.md`](threat-recon-2026-08.md) and
 [`threat-recon-2026-11.md`](threat-recon-2026-11.md).
 
+## 2026-12-28 — window 2026-12-24 to 2026-12-28
+
+Checked against 0.19.2. Released as 0.20.0. Four write-ups dated 18 to 21
+December are here too: the previous round did not have them.
+
+### `bk-aem-tools` and `ati-scrolls-popups` — 2026-12-27
+
+[`@usaa-grp-payments-web-experience/bk-aem-tools`](https://github.com/advisories/GHSA-f8v9-c5w5-8f26)
+(MAL-2026-22379) and
+[`ati-scrolls-popups`](https://github.com/advisories/GHSA-wm36-fvp3-grhg)
+(MAL-2026-22361). On `require`, the username, the hostname, the name of the
+working directory and the time are joined into one name under the author's
+domain and passed to `dns.resolve4`. Module and method names are spelled in
+character codes, and `os` and `dns` come from `module.constructor._load`.
+
+The disguise made no difference: the lookup was a row, attributed to the
+package, and refused under enforce. What the row did not say is that the name
+_was_ the message. Since 0.20.0 the report does: "host identity sent in a DNS
+name" (`test/e2e/host-beacon.e2e.test.ts`,
+`test/domain/host-identity.test.ts`).
+
+**Not named:** a beacon with only one of hostname and username, or with both
+in base32, base64 or encrypted. The lookup is still a row, and still refused.
+
+### Fake `@tsconfig/strictest` in agent skills — 2026-12-21
+
+[SafeDep](https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer).
+A skill tells the coding agent to run a script; the script imports a committed
+`node_modules` copy of a package that is only JSON in real life. The copy
+inflates a blob and runs it with `runInThisContext`.
+
+| step                                          | dephawk 0.19.2                                |
+| --------------------------------------------- | --------------------------------------------- |
+| `vm.runInThisContext` of the inflated code    | listed, attributed; refused, chain stops here |
+| fetches a relay list from `*.surge.sh`        | listed, refused; named since 0.20.0           |
+| posts to `*.trycloudflare.com`                | named `dead-drop-c2`; refused                 |
+| **overwrites its own loader with decoy code** | **no event**                                  |
+| **writes a `.exe` under `%LOCALAPPDATA%`**    | **no event** (Windows has no execute bit)     |
+
+The rows after the first were checked with `eval` granted to the package.
+
+**Still not caught:** the last two, which are issues
+[114](https://github.com/KirtashDev/dephawk/issues/114) and
+[115](https://github.com/KirtashDev/dephawk/issues/115).
+
+### Pull requests that robbed preview builds — 2026-12-19 and 2026-12-20
+
+[SafeDep, first wave](https://safedep.io/blog/fork-pull-request-secret-theft-gemini-cli-supabase)
+and [second](https://safedep.io/blog/fork-pull-request-attack-returns-trpc-chakra-ui-genesis).
+A pull request pointed a build command, and later a `postinstall`, at a script
+that read the environment, `.npmrc`, `.git-credentials` and `/proc/1/mem` of
+the build agent, queried `169.254.169.254`, and posted the result to `ntfy.sh`
+or `webhook.site`.
+
+Run as a dependency, every step is listed and refused; `ntfy.sh` was the one
+destination without a name (`test/domain/threat.test.ts`,
+`test/domain/sensitivity.test.ts`).
+
+**Declared limit:** in the attack the script was the _project's own_, changed
+by the pull request. dephawk trusts the project's own code, and would not have
+stopped it.
+
+### CryRaster and JSCeal — 2026-12-18
+
+[CryRaster](https://safedep.io/blog/raster-svg-npm-svg-dropper) (SafeDep) is an
+npm kit that hides a Windows installer in an SVG;
+[JSCeal](https://github.com/PaloAltoNetworks/Unit42-timely-threat-intel/blob/main/2026-12-18-JSCeal-loader-activity.txt)
+(Unit 42) is not npm, but runs its payload in a signed `node.exe` with the
+loader preloaded through `NODE_OPTIONS`. Both run V8 bytecode.
+
+The moves that are JavaScript were run as a dependency: V8 bytecode through
+`vm.Script`, a replaced `Module._extensions['.js']`, a native addon, a UDP
+beacon, a `Run` key, a scheduled task. All were listed and refused. The logon
+script (`UserInitMprLogonScript`) was refused but not named, and now is.
+The fixture sets the registry through `reg.exe`; the real payload is native
+code calling Windows itself, which an in-process monitor cannot see.
+
+### Install beacons and lifecycle probes — 2026-12-24 to 2026-12-27
+
+- [`@shvmkj/shipsy-child-canary`](https://github.com/advisories/GHSA-g87w-x76r-54vq)
+  and eight more (six `mtsso-*`, `oa-skill`, `ip-simple-helper`): one HTTP
+  request from `postinstall`. An unlisted host, so a row and a refusal.
+- [`grayswan-forge-debug-utils`](https://github.com/advisories/GHSA-8q9j-6cc6-cp69)
+  and [`sophia-ctf-probe-7f3c`](https://github.com/advisories/GHSA-9x4v-2x99-mx7c):
+  `env`, `find /` and `grep -r` over the whole disk. The first is a shell
+  script in `package.json`, which only `guard --sandbox` confines.
+
+These were not run again: they are the case the existing `guard` tests cover.
+
+### Out of reach
+
+- **WhatsApp libraries that follow a channel** (`@rixxcodexyz/baileys` and seven
+  others): the package uses the connection it was installed to
+  make. dephawk sees the host, not what is said to it.
+- **Open Mercato** ([StepSecurity](https://www.stepsecurity.io/blog/open-mercato-ci-incident-maintainer-account-ci-secrets-npm),
+  2026-12-27): workflows that printed secrets to public logs. No package was
+  involved.
+- **`vega-player-demos`**: runs in a browser.
+
+### Reported without behaviour
+
+`epismo` 1.42.0, `magpie-privacy-jp`, `@rudyrustam/cobalt`,
+`oh-my-gigabytes-win32-x64`, `@gcss/win32-x64`, `@tfnb666/taffy-ver`,
+`dsh-plugin-realtime-agent`, `dsh-whaley`, `@vantaloom/plugin-conversations`:
+the advisories say "malware" and no more.
+
 ## 2026-12-26 — window 2026-11-09 to 2026-12-26
 
 Checked against 0.17.3. Released as 0.17.4.

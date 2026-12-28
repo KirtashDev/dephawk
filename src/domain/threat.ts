@@ -285,6 +285,12 @@ const DEAD_DROP_HOSTS: readonly string[] = [
   'ngrok.app',
   'trycloudflare.com',
   'webhook.site',
+  // Push notifications by topic, no account: the 2026-12-19 preview-build
+  // stealer posted each build's environment to a random one.
+  'ntfy.sh',
+  // Free static hosting under a name anybody picks: relay list and payload of
+  // the fake `@tsconfig/strictest` in the skills.sh campaign (2026-12-21).
+  'surge.sh',
   'loca.lt',
   'serveo.net',
   'pipedream.net',
@@ -630,6 +636,9 @@ const SERVICE_PERSISTENCE_COMMANDS: readonly RegExp[] = [
   /(^|[\s/'"])schtasks(\.exe)?\b.*\/create\b/,
   /(^|[\s/'"])sc(\.exe)?\s+create\b/,
   /(^|[\s/'"])reg(\.exe)?\s+add\b.*\\run(once)?\b/,
+  // The logon script of the user's environment runs at every logon, like a Run
+  // key and less looked at: CryRaster's payload writes both (2026-12).
+  /(^|[\s/'"])reg(\.exe)?\s+add\b.*\buserinitmprlogonscript\b/,
   /(^|[\s/'"])(new-service|register-scheduledtask)\b/,
 ];
 
@@ -1326,6 +1335,39 @@ export function detectDnsTunnels(events: readonly DhEvent[]): DnsTunnel[] {
     }
   }
   return tunnels.sort((a, b) => b.queries - a.queries);
+}
+
+/** One dependency's lookup that carried this machine's identity. */
+export interface HostBeacon {
+  /** The dependency responsible. */
+  readonly package: string;
+  /** The first name it asked for that carried it. */
+  readonly name: string;
+}
+
+/**
+ * Dependencies that put this machine's hostname and user name inside a name
+ * they looked up or connected to: the out-of-band beacon of a
+ * dependency-confusion probe, which needs one lookup and no connection.
+ *
+ * The matching is done when the call is recorded
+ * ({@link import('./host-identity.js').namesThisHost}). Each package is
+ * reported once. Observe-only, like {@link detectDnsTunnels}: the lookup was
+ * already judged against the host allowlist on its own.
+ */
+export function detectHostBeacons(events: readonly DhEvent[]): HostBeacon[] {
+  const beacons = new Map<string, HostBeacon>();
+  for (const event of events) {
+    if (
+      event.namesHost === true &&
+      event.origin === 'dependency' &&
+      event.package !== null &&
+      !beacons.has(event.package)
+    ) {
+      beacons.set(event.package, { package: event.package, name: event.detail });
+    }
+  }
+  return [...beacons.values()];
 }
 
 /** One dependency's read-a-secret-then-reach-the-network chain. */

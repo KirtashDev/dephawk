@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   detectDnsTunnels,
+  detectHostBeacons,
   detectExfilChains,
   isOrdinaryLocalEndpoint,
   detectTechnique,
@@ -526,16 +527,22 @@ describe('isServicePersistenceCommand — registering an autostart entry', () =>
     'schtasks /create /tn Updater /tr C:\\x.exe /sc onlogon',
     'sc create updater binPath= C:\\x.exe',
     'reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v x /d C:\\x.exe',
+    // The second autostart CryRaster's payload writes (SafeDep, 2026-12-18).
+    'reg add HKCU\\Environment /v UserInitMprLogonScript /d C:\\x.exe',
   ])('flags %s', (command) => {
     expect(isServicePersistenceCommand(command)).toBe(true);
   });
 
-  it.each(['crontab -l', 'systemctl status nginx', 'launchctl list', 'npm run build'])(
-    'leaves the read-only verb %s alone',
-    (command) => {
-      expect(isServicePersistenceCommand(command)).toBe(false);
-    },
-  );
+  it.each([
+    'crontab -l',
+    'systemctl status nginx',
+    'launchctl list',
+    'npm run build',
+    'reg add HKCU\\Environment /v EDITOR /d vim',
+    'reg query HKCU\\Environment /v UserInitMprLogonScript',
+  ])('leaves the read-only verb %s alone', (command) => {
+    expect(isServicePersistenceCommand(command)).toBe(false);
+  });
 });
 
 describe('isTlsVerificationDisabled — only the value that actually disables it', () => {
@@ -613,6 +620,10 @@ describe('request catchers — where a probe sends what it found', () => {
       'https://abc123.interact.sh/',
       'abc.dnslog.cn',
       'x.ceye.io',
+      // Where the 2026-12-19 preview-build stealer posted, one topic per PR.
+      'https://ntfy.sh/a-random-topic',
+      // Relay list and payload of the fake `@tsconfig/strictest` (2026-12-21).
+      'https://relay-sync.surge.sh/nodes.json',
     ]) {
       expect(isDeadDropHost(host), host).toBe(true);
       expect(detectTechnique('net.connect', host), host).toBe('dead-drop-c2');
@@ -1140,5 +1151,35 @@ describe('projectRootOf — where a process was started is not always a project'
 
   it('does not mistake a sibling for a parent', () => {
     expect(projectRootOf('/home/al', home)).toBe('/home/al');
+  });
+});
+
+describe('detectHostBeacons — a lookup that carries who and where', () => {
+  const lookup = (over: Partial<DhEvent>): DhEvent => ({
+    capability: 'net.resolve',
+    package: 'probe',
+    origin: 'dependency',
+    detail: 'jdoe.laptop.oob.example.invalid',
+    stack: [],
+    sensitive: false,
+    allowed: false,
+    blocked: false,
+    namesHost: true,
+    timestamp: 0,
+    ...over,
+  });
+
+  it('reports each package once, with the name it looked up', () => {
+    expect(
+      detectHostBeacons([lookup({}), lookup({ detail: 'second.example.invalid' })]),
+    ).toEqual([{ package: 'probe', name: 'jdoe.laptop.oob.example.invalid' }]);
+  });
+
+  it('says nothing of an unmarked lookup, or of the user\u2019s own code', () => {
+    const { namesHost: _, ...unmarked } = lookup({});
+    expect(detectHostBeacons([unmarked])).toEqual([]);
+    expect(detectHostBeacons([lookup({ origin: 'application', package: null })])).toEqual(
+      [],
+    );
   });
 });

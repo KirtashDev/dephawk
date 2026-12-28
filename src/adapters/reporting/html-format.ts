@@ -2,6 +2,7 @@ import { CAPABILITY_META } from '../../domain/capability.js';
 import type { DhEvent } from '../../domain/event.js';
 import {
   detectDnsTunnels,
+  detectHostBeacons,
   detectExfilChains,
   detectTechnique,
   TECHNIQUE_GLOSS,
@@ -69,6 +70,14 @@ export function renderHtmlReport(
           )
           .join('')}</ul></div>`;
 
+  const beacons = detectHostBeacons(events);
+  const hostBeacon =
+    beacons.length === 0
+      ? ''
+      : `<div class="exfil"><b>🚨 Host identity sent in a DNS name</b> — a dependency put this machine’s hostname and user name in a name it looked up; whoever runs that domain reads them, with no connection made:<ul>${beacons
+          .map((b) => `<li><b>${esc(b.package)}</b>: <code>${esc(b.name)}</code></li>`)
+          .join('')}</ul></div>`;
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -128,7 +137,7 @@ export function renderHtmlReport(
   </div>
 
   ${exfil}
-  ${dnsTunnel}
+  ${dnsTunnel}${hostBeacon}
 
   ${flagged.length === 0 ? '<div class="empty">No packages tried anything sensitive. 🎉</div>' : cards}
 
