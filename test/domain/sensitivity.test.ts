@@ -64,6 +64,10 @@ describe('isSensitivePath — 2024-25 threat coverage', () => {
   it.each([
     // Plaintext git credentials, and the GitHub CLI's token.
     '/home/alice/.git-credentials',
+    // The memory of a preview build's parent agent (tRPC and others, 2026-12-19).
+    '/proc/1/mem',
+    '/proc/1/maps',
+    '/proc/1/environ',
     '/home/alice/.config/gh/hosts.yml',
     // Key material by extension.
     '/home/alice/certs/server.pem',

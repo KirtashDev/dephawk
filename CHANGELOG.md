@@ -5,6 +5,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **A lookup that carries who and where is said to.** Two packages reported on
+  2026-12-27 joined the username, the hostname and the working directory into
+  one DNS name under their author's domain and looked it up on `require`. The
+  lookup was already a row, and already refused under `--enforce`; nothing said
+  what it was carrying. A name with this machine's hostname _and_ user name in
+  it, plain or hex, below the registered domain, is now reported as
+  "host identity sent in a DNS name": in the terminal and HTML reports, in
+  `dephawk x --json` and the MCP results (`hostIdentityInDnsName`), and as a
+  finding of `dephawk feed` (`host-identity-in-dns-name`). One of the two alone
+  is not: machines look themselves up. It blocks nothing by itself.
+
+### Changed
+
+- **`ntfy.sh` and `surge.sh` are dead-drop hosts.** The first is where a
+  stealer aimed at preview builds posted each build's environment; the second
+  held the relay list and the payload of a fake `@tsconfig/strictest`.
+- **`reg add HKCU\Environment /v UserInitMprLogonScript` is
+  `service-persistence`**, as a `Run` key already was.
+
+What was reported, and what is still not caught, is in
+[`docs/threat-watch.md`](docs/threat-watch.md).
+
 ## [0.19.2] — 2026-12-27
 
 What 131 popular packages do when they are installed and imported, and the

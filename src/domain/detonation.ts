@@ -4,6 +4,7 @@ import { extractHost } from './host.js';
 import { redactSecrets, stripControlChars } from './redact.js';
 import {
   detectDnsTunnels,
+  detectHostBeacons,
   detectExfilChains,
   detectTechnique,
   type Technique,
@@ -367,6 +368,16 @@ export function judgeDetonation(
         phase,
         package: tunnel.package,
         evidence: evidence(`${String(tunnel.queries)} lookups under ${tunnel.apex}`),
+      });
+    }
+
+    for (const beacon of detectHostBeacons(events)) {
+      add({
+        rule: 'host-identity-in-dns-name',
+        weight: 'malicious',
+        phase,
+        package: beacon.package,
+        evidence: evidence(beacon.name),
       });
     }
 

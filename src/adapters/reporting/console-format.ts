@@ -4,6 +4,7 @@ import { parseFlow } from '../../domain/flow.js';
 import type { Mode } from '../../domain/policy.js';
 import {
   detectDnsTunnels,
+  detectHostBeacons,
   detectExfilChains,
   detectTechnique,
   TECHNIQUE_GLOSS,
@@ -105,6 +106,19 @@ export function formatConsoleReport(
     for (const tunnel of tunnels) {
       lines.push(
         `      ${style('bold', tunnel.package)}: ${tunnel.queries} encoded labels under ${truncate(tunnel.apex, MAX_DETAIL)}`,
+      );
+    }
+  }
+
+  const beacons = detectHostBeacons(events);
+  if (beacons.length > 0) {
+    lines.push('');
+    lines.push(
+      `  ${style('red', '🚨 host identity sent in a DNS name')} — a dependency put this machine’s hostname and user name in a name it looked up; whoever runs that domain reads them, with no connection made:`,
+    );
+    for (const beacon of beacons) {
+      lines.push(
+        `      ${style('bold', beacon.package)}: ${truncate(beacon.name, MAX_DETAIL)}`,
       );
     }
   }

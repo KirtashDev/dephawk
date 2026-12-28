@@ -4,6 +4,7 @@ import { PERMISSIVE_POLICY } from '../../domain/policy.js';
 import {
   TECHNIQUE_GLOSS,
   detectDnsTunnels,
+  detectHostBeacons,
   detectExfilChains,
   detectTechnique,
 } from '../../domain/threat.js';
@@ -320,6 +321,7 @@ interface EventSummary {
     thenReached: string;
   }[];
   readonly likelyDnsTunnelExfiltration: readonly DnsTunnel[];
+  readonly hostIdentityInDnsName: { package: string; name: string }[];
   readonly findings: Finding[];
   readonly dependencyCallCount: number;
 }
@@ -370,6 +372,10 @@ export function summariseEvents(events: readonly DhEvent[]): EventSummary {
       thenReached: bounded(chain.sink),
     })),
     likelyDnsTunnelExfiltration: detectDnsTunnels(events),
+    hostIdentityInDnsName: detectHostBeacons(events).map((beacon) => ({
+      package: beacon.package,
+      name: bounded(beacon.name),
+    })),
     findings: sensitive,
     dependencyCallCount: dependencyEvents.length,
   };

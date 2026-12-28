@@ -92,7 +92,12 @@ import { startMcpServer } from './adapters/mcp/server.js';
 import { severityOf } from './adapters/reporting/report-model.js';
 import { examinePackage } from './composition/examine-package.js';
 import { runtimeLoaderEnv, withDenoPreload } from './composition/runtime-env.js';
-import { detectDnsTunnels, detectExfilChains, detectTechnique } from './domain/threat.js';
+import {
+  detectDnsTunnels,
+  detectExfilChains,
+  detectHostBeacons,
+  detectTechnique,
+} from './domain/threat.js';
 import {
   AGENTS,
   decideHook,
@@ -1531,6 +1536,7 @@ async function examineSubcommand(args: readonly string[]): Promise<number> {
           recognisedTechniques: [...techniques].sort(),
           likelyCredentialExfiltration: exfil,
           likelyDnsTunnelExfiltration: detectDnsTunnels(result.events),
+          hostIdentityInDnsName: detectHostBeacons(result.events),
           findings,
         },
         null,
