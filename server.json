@@ -1,0 +1,27 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.KirtashDev/dephawk",
+  "title": "dephawk",
+  "description": "Runs an npm package or command and reports what each dependency did: files, network, secrets.",
+  "repository": {
+    "url": "https://github.com/KirtashDev/dephawk",
+    "source": "github"
+  },
+  "version": "0.20.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "dephawk",
+      "version": "0.20.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}

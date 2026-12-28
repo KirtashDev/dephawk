@@ -1,6 +1,7 @@
 {
   "name": "dephawk",
   "version": "0.20.0",
+  "mcpName": "io.github.KirtashDev/dephawk",
   "description": "A hawk-eyed watch on your npm dependencies: see — and block — what they do at runtime.",
   "keywords": [
     "security",
@@ -63,6 +64,7 @@
     "test:coverage": "vitest run --coverage",
     "build": "tsup",
     "prepare": "npm run build",
+    "version": "node scripts/sync-server-json.mjs && git add server.json",
     "demo": "node dist/cli.js run --config examples/demo/dephawk.config.js node examples/demo/index.js",
     "demo:enforce": "node dist/cli.js run --config examples/demo/dephawk.config.js --enforce node examples/demo/index.js",
     "demo:feed": "node dist/cli.js feed ./examples/demo/just-published",

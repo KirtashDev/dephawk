@@ -163,6 +163,14 @@ Two notes on releasing it:
 The action does not pin a dephawk version — it derives one from its own
 reference — so there is nothing to bump here when you release.
 
+`server.json` is the entry in the [MCP Registry](https://registry.modelcontextprotocol.io)
+for `dephawk mcp`. `npm version` rewrites its version (the `version` script),
+and `test/registry-entry.test.ts` fails when it and `package.json` differ.
+Registering a release there is a separate step, by hand and after npm has the
+package: `mcp-publisher login github`, then `mcp-publisher publish`, with the
+maintainer's own GitHub account. The registry reads `mcpName` from the package
+on npm, so a release that npm does not have yet cannot be registered.
+
 ## How work lands on `main`
 
 Trunk-based, not GitFlow. There is one long-lived branch — `main` — and it is
